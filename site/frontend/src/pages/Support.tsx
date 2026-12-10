@@ -46,6 +46,9 @@ type OrderRow = {
   next_ping_at: string | null; allowed_transitions: { code: string; label: string }[];
   last_ping_at: string | null; can_ping: boolean;
   operations: { paid_amount: number | null; paid_at: string | null; refund_amount: number | null; refunded_at: string | null } | null;
+  payment_provider?: string | null;
+  payment_approved_by?: number | null;
+  payment_proof_attachment?: AttachmentBase | null;
 };
 type Detail = Row & {
   covers: string[]; orders: OrderRow[]; statuses: { code: string; label: string }[]; labels: Record<string, string>;
@@ -55,7 +58,8 @@ type Stale = {
   order_id: number; title: string | null; price: number | null; status: string; status_label: string;
   updated_at: string | null; last_ping_at: string | null; thread_id: number; client: string; can_ping: boolean;
 };
-type Attachment = { id: number; kind: string; mime: string; name: string; size: number; is_image: boolean; url: string; ephemeral: boolean; available: boolean; direction: "in" | "out" };
+type AttachmentBase = { id: number; mime: string; name: string; size: number; is_image: boolean; url: string; available: boolean };
+type Attachment = AttachmentBase & { kind: string; ephemeral: boolean; direction: "in" | "out" };
 type MsgOrder = {
   id: number; title: string; description: string | null; article: string | null; price: number | null;
   type: string; type_label: string; status: string; status_label: string;
@@ -83,7 +87,7 @@ function stabilizeSafariComposer(input: HTMLTextAreaElement) {
   requestAnimationFrame(() => requestAnimationFrame(() => { input.style.opacity = opacity; }));
 }
 
-function AttachmentView({ a }: { a: Attachment }) {
+function AttachmentView({ a }: { a: AttachmentBase }) {
   const [open, setOpen] = useState(false);
   const [blobUrl, setBlobUrl] = useState("");
   const [error, setError] = useState("");
@@ -136,6 +140,15 @@ function AttachmentView({ a }: { a: Attachment }) {
   );
 }
 type Agent = { telegram_id: number; display_name: string; on_shift: boolean; open: number };
+
+const PAYMENT_PROVIDER_LABELS: Record<string, string> = {
+  yookassa: "ЮKassa",
+  robokassa: "Robokassa",
+  enot: "Enot.io",
+  lava: "Lava",
+  tybee_pay: "Tybee Pay",
+  manual: "Ручная проверка",
+};
 
 const DELIVERY = { pending: "ожидает отправки…", sent: "✓ отправлено в канал", failed: "не отправлено", uncertain: "результат неизвестен" } as const;
 const messageTime = (value: string | null) => {
@@ -304,7 +317,7 @@ function StartDialogModal({ me, onClose, onOpen }: { me: Me; onClose: () => void
                 <Button type="button" className="link" onClick={() => { setPicked(null); setErr(""); }}>Другой клиент</Button>
               </div>
               {ownedByOther ? (
-                <p className="error">Диалог уже ведёт {picked.thread?.assigned_name ?? "другой сотрудник"}. Перехватывать чужую работу нельзя.</p>
+                <p className="muted">Диалог ведёт {picked.thread?.assigned_name ?? "другой сотрудник"}. Откройте его — писать можно, ответственным останется он.</p>
               ) : (
                 <>
                   {picked.is_banned && <p className="error">Клиент заблокирован: сначала разблокируйте его в диалоге.</p>}
@@ -599,6 +612,7 @@ function Chat({ me, id }: { me: Me; id: number }) {
   const [shiftPrompt, setShiftPrompt] = useState<null | { action: string; retry: () => void }>(null);
   const [statusChange, setStatusChange] = useState<{ order: OrderRow; target: string } | null>(null);
   const [refundOrder, setRefundOrder] = useState<OrderRow | null>(null);
+  const [rejectPaymentOrder, setRejectPaymentOrder] = useState<OrderRow | null>(null);
   const [modal, setModal] = useState<"" | "transfer" | "invoice">("");
   const invoiceKey = useRef(newRequestKey());
   const [clientOpen, setClientOpen] = useState(false);
@@ -871,6 +885,28 @@ function Chat({ me, id }: { me: Me; id: number }) {
     onSuccess: () => { setErr(""); refresh(); toast("Тег обновлён"); },
     onError: (e: Error) => setErr(e.message),
   });
+  const manualApprove = useMutation({
+    mutationFn: (orderId: number) => api(`/api/payments/manual/orders/${orderId}/approve`, { method: "POST" }),
+    onSuccess: (_, orderId) => {
+      setErr("");
+      refresh();
+      void qc.invalidateQueries({ queryKey: ["payments-manual-pending"] });
+      toast(`Оплата заказа #${orderId} подтверждена`);
+    },
+    onError: (e: Error) => setErr(e.message),
+  });
+  const manualReject = useMutation({
+    mutationFn: ({ orderId, reason, target_status }: { orderId: number; reason: string; target_status: "awaiting_payment" | "rejected" }) =>
+      api(`/api/payments/manual/orders/${orderId}/reject`, json("POST", { reason, target_status })),
+    onSuccess: (_, vars) => {
+      setErr("");
+      setRejectPaymentOrder(null);
+      refresh();
+      void qc.invalidateQueries({ queryKey: ["payments-manual-pending"] });
+      toast(`Оплата заказа #${vars.orderId} отклонена`);
+    },
+    onError: (e: Error) => setErr(e.message),
+  });
   const d = detail.data;
   if (detail.error) return <Card className="card"><p className="error">{(detail.error as Error).message}</p></Card>;
   if (!d) return <div className="sup-chat"><ChatSkeleton /></div>;
@@ -975,13 +1011,13 @@ function Chat({ me, id }: { me: Me; id: number }) {
             {d.needs_reply && <Button className="ghost" disabled={act.isPending} onClick={() => act.mutate({ path: `threads/${id}/no-reply` })}>Ответ не требуется</Button>}
             <Button className="ghost" onClick={() => setSearchOpen(!searchOpen)}>Поиск в чате</Button>
             <Button className="ghost" data-guide="client-button" onClick={() => setClientOpen(true)}>Клиент и заказы ({d.orders?.length ?? 0})</Button>
-            {canInvoice && (isResponsible || d.can_refund) && <Button data-guide="invoice" onClick={() => setModal("invoice")}>Счёт</Button>}
-            {isResponsible && <Button className={d.client.is_banned ? "ghost" : "bad"} onClick={() => act.mutate({ path: `threads/${id}/ban`, body: { banned: !d.client.is_banned } })}>
+            {canInvoice && <Button data-guide="invoice" onClick={() => setModal("invoice")}>Счёт</Button>}
+            <Button className={d.client.is_banned ? "ghost" : "bad"} onClick={() => act.mutate({ path: `threads/${id}/ban`, body: { banned: !d.client.is_banned } })}>
               {d.client.is_banned ? "Разбанить" : "Забанить"}
-            </Button>}
+            </Button>
             {d.assigned_to === null && <Button onClick={() => act.mutate({ path: `threads/${id}/claim` })}>Взять</Button>}
             {canAssign && <Button className="ghost" onClick={() => setModal("transfer")}>Передать</Button>}
-            {isResponsible && d.status === "open" && <Button className="ghost" onClick={() => confirm("Закрыть диалог? Клиент получит уведомление.") && act.mutate({ path: `threads/${id}/close` })}>Закрыть</Button>}
+            {d.status === "open" && <Button className="ghost" onClick={() => confirm("Закрыть диалог? Клиент получит уведомление.") && act.mutate({ path: `threads/${id}/close` })}>Закрыть</Button>}
           </div>
         </div>
         {isForeign && (
@@ -1015,7 +1051,7 @@ function Chat({ me, id }: { me: Me; id: number }) {
           {jumping && <small role="status">Загружаем историю до выбранного сообщения…</small>}
         </div>}
         {(d.handoff_note || d.next_step) && <div className={`sup-handoff${headerExpanded ? " is-expanded" : ""}`}><b>Контекст передачи / следующий шаг</b>{d.handoff_note && <p>{d.handoff_note}</p>}{d.next_step && <p>{d.next_step}{d.due_at && ` · до ${fmtDate(d.due_at)}`}</p>}
-          {isResponsible && d.next_step && <Button className="ghost" disabled={act.isPending} onClick={() => act.mutate({ path: `threads/${id}/notes`, body: { text: `Шаг выполнен: ${d.next_step}`, next_step: "" } })}>Шаг выполнен</Button>}
+          {d.next_step && <Button className="ghost" disabled={act.isPending} onClick={() => act.mutate({ path: `threads/${id}/notes`, body: { text: `Шаг выполнен: ${d.next_step}`, next_step: "" } })}>Шаг выполнен</Button>}
         </div>}
         <div className="sup-messages-area">
         <div className="sup-msgs" ref={messagesBox}
@@ -1127,40 +1163,51 @@ function Chat({ me, id }: { me: Me; id: number }) {
         <p className="muted">ID {d.client.id}{d.client.source ? ` · ${d.client.source}` : ""}<br />Обложки: {d.covers?.join(", ") || "—"}{d.channel_label && <><br />Канал: {d.channel_label}</>}</p>
         {d.client.is_banned && <p className="error">Клиент забанен</p>}
         <h2>Заказы</h2>
-        {canInvoice && (isResponsible || d.can_refund) && <Button onClick={() => { setClientOpen(false); setModal("invoice"); }}>Выставить счёт</Button>}
+        {canInvoice && <Button onClick={() => { setClientOpen(false); setModal("invoice"); }}>Выставить счёт</Button>}
         <Input type="search" aria-label="Поиск по заказам" placeholder="Номер заказа, название или статус" value={orderSearch} onChange={(e) => setOrderSearch(e.target.value)} />
         <small className="muted">Сначала новые · {orders.length} из {d.orders?.length ?? 0}</small>
         {!d.orders?.length && <p className="muted">Заказов нет</p>}
         {!!d.orders?.length && !orders.length && <p className="muted">Заказы не найдены</p>}
-        {orders.map((o) => (
+        {orders.map((o) => {
+          const canApproveManual = me.permissions.includes("payments.approve")
+            && (o.status === "payment_review" || (o.status === "awaiting_payment" && o.payment_provider === "manual"));
+          return (
           <div key={o.id} className="sup-order">
             <b>#{o.id}</b> {o.title} {o.price != null && `· ${o.price} ₽`}
             <small className="muted">Создан {fmtDate(o.created_at)}</small>
             <div className="muted">{d.labels?.[o.status] ?? o.status}</div>
+            {o.payment_provider && <div className="muted">Способ оплаты: {PAYMENT_PROVIDER_LABELS[o.payment_provider] ?? o.payment_provider}</div>}
             {o.operations && <div className="muted">Оплата: {o.operations.paid_at ? `${o.operations.paid_amount ?? 0} ₽ · ${fmtDate(o.operations.paid_at)}` : "не подтверждена"}<br />Возврат: {o.operations.refunded_at ? `${o.operations.refund_amount ?? 0} ₽ · ${fmtDate(o.operations.refunded_at)}` : "не зарегистрирован"}</div>}
-            {(isResponsible || d.can_refund || me.permissions.includes("buyout.manage")) && (
-              <CustomSelect disabled={act.isPending || !o.allowed_transitions?.length} value="" onChange={(e) => {
-                const v = e.target.value;
-                if (!v) return;
-                if (v === "refunded") { setRefundOrder(o); return; }
-                setStatusChange({ order: o, target: v });
-              }}>
-                <option value="">Сменить статус…</option>
-                {(o.allowed_transitions ?? []).map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
-              </CustomSelect>
+            {o.payment_proof_attachment && <AttachmentView a={o.payment_proof_attachment} />}
+            {canApproveManual && (
+              <div className="row-actions" style={{ justifyContent: "flex-start" }}>
+                <Button type="button" className="sm" disabled={manualApprove.isPending || manualReject.isPending} onClick={() => manualApprove.mutate(o.id)}>Подтвердить оплату</Button>
+                <Button type="button" className="bad sm" disabled={manualApprove.isPending || manualReject.isPending} onClick={() => setRejectPaymentOrder(o)}>Отклонить</Button>
+              </div>
             )}
-            {isResponsible && !o.can_ping && o.next_ping_at && new Date(o.next_ping_at).getTime() > Date.now() && <small className="muted">Повторить напоминание после {fmtDate(o.next_ping_at)}</small>}
-            {isResponsible && o.can_ping && (
+            <CustomSelect disabled={act.isPending || !o.allowed_transitions?.length} value="" onChange={(e) => {
+              const v = e.target.value;
+              if (!v) return;
+              if (v === "refunded") { setRefundOrder(o); return; }
+              setStatusChange({ order: o, target: v });
+            }}>
+              <option value="">Сменить статус…</option>
+              {(o.allowed_transitions ?? []).map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
+            </CustomSelect>
+            {!o.can_ping && o.next_ping_at && new Date(o.next_ping_at).getTime() > Date.now() && <small className="muted">Повторить напоминание после {fmtDate(o.next_ping_at)}</small>}
+            {o.can_ping && (
               <Button className="ghost" disabled={act.isPending} title={o.last_ping_at ? `Последнее напоминание: ${fmtDate(o.last_ping_at)}` : ""}
                 onClick={() => act.mutate({ path: `orders/${o.id}/ping` })}>🔔 Напомнить</Button>
             )}
           </div>
-        ))}
+          );
+        })}
         </div>
       </DialogContent>
       </Dialog>
       {statusChange && <StatusModal order={statusChange.order} target={statusChange.target} label={d.labels[statusChange.target]} pending={act.isPending} err={err} onClose={() => setStatusChange(null)} onSubmit={(reason) => act.mutate({ path: `orders/${statusChange.order.id}/status`, body: { status: statusChange.target, expected_status: statusChange.order.status, reason } }, { onSuccess: () => setStatusChange(null) })} />}
       {refundOrder && <RefundModal order={refundOrder} onClose={() => setRefundOrder(null)} pending={act.isPending} err={err} onSubmit={(body) => act.mutate({ path: `orders/${refundOrder.id}/status`, body }, { onSuccess: () => setRefundOrder(null) })} />}
+      {rejectPaymentOrder && <RejectManualPaymentModal order={rejectPaymentOrder} onClose={() => setRejectPaymentOrder(null)} pending={manualReject.isPending} err={err} onSubmit={(body) => manualReject.mutate({ orderId: rejectPaymentOrder.id, ...body })} />}
       {modal === "transfer" && <TransferModal onClose={() => setModal("")} pending={act.isPending} onPick={(body) => act.mutate({ path: `threads/${id}/transfer`, body })} err={err} />}
       {modal === "invoice" && <InvoiceModal onClose={() => setModal("")} onSubmit={(b) => act.mutate({ path: `threads/${id}/invoice`, body: b })} err={err} pending={act.isPending} />}
       {shiftPrompt && (
@@ -1211,6 +1258,22 @@ function RefundModal({ order, onClose, onSubmit, pending, err }: { order: OrderR
     <label>Фактически возвращено, ₽<Input type="number" min={0} required value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
     <label>Подтверждение / номер операции<Input required maxLength={500} value={reference} onChange={(e) => setReference(e.target.value)} /></label>
     {err && <p className="error">{err}</p>}<div className="row-actions"><Button type="button" className="ghost" onClick={onClose} disabled={pending}>Отмена</Button><Button disabled={pending || !reference.trim() || !amount}>Подтвердить выполненный возврат</Button></div>
+  </form></DialogContent></Dialog>;
+}
+
+function RejectManualPaymentModal({ order, onClose, onSubmit, pending, err }: { order: OrderRow; onClose: () => void; onSubmit: (body: { reason: string; target_status: "awaiting_payment" | "rejected" }) => void; pending: boolean; err: string }) {
+  const [reason, setReason] = useState("");
+  const [targetStatus, setTargetStatus] = useState<"awaiting_payment" | "rejected">("awaiting_payment");
+  return <Dialog open onOpenChange={(v) => { if (!v && !pending) onClose(); }}><DialogContent className="app-dialog" aria-describedby={undefined}><form className="form" onSubmit={(e) => { e.preventDefault(); onSubmit({ reason: reason.trim(), target_status: targetStatus }); }}>
+    <DialogTitle>Отклонить оплату заказа #{order.id}</DialogTitle>
+    <label>Дальнейший статус заказа
+      <CustomSelect value={targetStatus} onChange={(e) => setTargetStatus(e.target.value as "awaiting_payment" | "rejected")}>
+        <option value="awaiting_payment">Вернуть в ожидание оплаты</option>
+        <option value="rejected">Отклонить заказ</option>
+      </CustomSelect>
+    </label>
+    <label>Причина отказа (увидит клиент)<Textarea rows={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Например: чек не читается или сумма не совпадает" /></label>
+    {err && <p className="error">{err}</p>}<div className="row-actions"><Button type="button" className="ghost" onClick={onClose} disabled={pending}>Отмена</Button><Button type="submit" className="bad" disabled={pending}>{pending ? "Отклоняем…" : "Отклонить оплату"}</Button></div>
   </form></DialogContent></Dialog>;
 }
 

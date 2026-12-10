@@ -36,6 +36,8 @@ from app.db.models import (
 from app.support import actions, assign, notify, shift
 from app.support import attachments as files
 from app.services.notify import resolve_dialog_cover
+from app.services.payments.config import get_active_provider_name
+from app.services.payments.providers.tybee_pay import TYBEE_PAY_MIN_AMOUNT_RUB
 from app.support.common import FINAL_STATUSES, NO_PING_STATUSES, ORDER_STATUS_LABELS, ORDER_STATUSES, PAID, SETTABLE, THREAD_TAGS, SupportError, now, ts
 from panel import idempotency
 from panel.audit import write_audit
@@ -46,25 +48,23 @@ from panel.permissions import Perm, perms_of
 router = APIRouter(prefix="/api", tags=["support"], dependencies=[Depends(csrf_guard)])
 
 
-def _responsible(thread: SupportThread, me: Staff) -> bool:
-    return thread.assigned_to == me.telegram_id or me.role == StaffRole.ADMIN.value
-
-
 def _iso(value: datetime | None) -> str | None:
     return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat() if value else None
 
 
-async def _get_thread(session: AsyncSession, thread_id: int, me: Staff, *, responsible: bool = False) -> SupportThread:
-    thread = await session.scalar(select(SupportThread).where(SupportThread.id == thread_id))
+def _require_thread_visibility(thread: SupportThread, me: Staff) -> None:
+    if thread.assigned_to not in (None, me.telegram_id) and Perm.SUPPORT_VIEW_ALL not in perms_of(me):
+        raise HTTPException(403, "Это чужая ветка")
+
+
+async def _get_thread(
+    session: AsyncSession, thread_id: int, me: Staff, *, for_update: bool = False,
+) -> SupportThread:
+    """Load a thread the caller may see."""
+    thread = await session.get(SupportThread, thread_id, with_for_update=for_update, populate_existing=True)
     if thread is None:
         raise HTTPException(404, "Ветка не найдена")
-    if responsible:
-        if not _responsible(thread, me):
-            raise HTTPException(403, "Ветка закреплена за другим сотрудником" if thread.assigned_to else "Сначала возьмите ветку в работу")
-    elif not (
-        thread.assigned_to in (None, me.telegram_id) or Perm.SUPPORT_VIEW_ALL in perms_of(me)
-    ):
-        raise HTTPException(403, "Это чужая ветка")
+    _require_thread_visibility(thread, me)
     return thread
 
 
@@ -519,6 +519,15 @@ async def get_thread(thread_id: int, me: Staff = Depends(require_perm(Perm.SUPPO
     orders = list(
         await session.scalars(select(Order).where(Order.user_id == thread.user_id).order_by(Order.created_at.desc(), Order.id.desc()))
     )
+    proof_ids = {o.payment_proof_attachment_id for o in orders if o.payment_proof_attachment_id is not None}
+    proof_attachments: dict[int, SupportAttachment] = {}
+    if proof_ids:
+        proof_attachments = {
+            a.id: a
+            for a in await session.scalars(
+                select(SupportAttachment).where(SupportAttachment.id.in_(proof_ids))
+            )
+        }
     user = await session.get(User, thread.user_id)
     row["client"]["source"] = user.source if user else None
     row["covers"] = [c[0] for c in covers]
@@ -529,18 +538,22 @@ async def get_thread(thread_id: int, me: Staff = Depends(require_perm(Perm.SUPPO
             if code == o.status or (code == "refunded" and not o.paid_amount):
                 continue
             try:
-                actions.check_transition(o.status, code, responsible=_responsible(thread, me) or (code == "bought" and Perm.BUYOUT_MANAGE in perms_of(me)),
+                actions.check_transition(o.status, code, responsible=True,
                                          can_refund=Perm.REFUNDS_MANAGE in perms_of(me))
             except SupportError:
                 continue
             allowed.append({"code": code, "label": "Подтвердить выполненный возврат" if code == "refunded" else label})
         next_ping = o.last_ping_at + actions.PING_INTERVAL if o.last_ping_at else None
+        proof_att = proof_attachments.get(o.payment_proof_attachment_id) if o.payment_proof_attachment_id is not None else None
         row["orders"].append({
             "id": o.id, "type": o.type, "status": o.status, "title": o.title, "price": o.price,
             "created_at": _iso(o.created_at), "last_ping_at": _iso(o.last_ping_at),
             "operations": ({"paid_amount": o.paid_amount, "paid_at": _iso(o.paid_at), "refund_amount": o.refund_amount, "refunded_at": _iso(o.refunded_at)} if Perm.ORDERS_OPERATIONS_VIEW in perms_of(me) else None),
             "next_ping_at": _iso(next_ping), "allowed_transitions": allowed,
-            "can_ping": _responsible(thread, me) and o.status not in NO_PING_STATUSES and (not next_ping or ts(next_ping) <= ts(now())),
+            "can_ping": o.status not in NO_PING_STATUSES and (not next_ping or ts(next_ping) <= ts(now())),
+            "payment_provider": o.payment_provider,
+            "payment_approved_by": o.payment_approved_by,
+            "payment_proof_attachment": proof_attachment_json(proof_att, url_prefix="/api/support/attachments"),
         })
     row["statuses"] = [{"code": c, "label": l} for c, l in ORDER_STATUSES if c in SETTABLE]
     row["labels"] = ORDER_STATUS_LABELS
@@ -683,15 +696,27 @@ def _attachment_json(a: SupportAttachment) -> dict[str, Any]:
     }
 
 
-@router.get("/support/attachments/{attachment_id}")
-async def get_attachment(
-    attachment_id: int, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), session: AsyncSession = Depends(get_session)
-):
-    row = await session.get(SupportAttachment, attachment_id)
-    message = await session.get(SupportThreadMessage, row.thread_message_id) if row and row.thread_message_id else None
-    if row is None or message is None:
-        raise HTTPException(404, "Файл не найден")
-    await _get_thread(session, message.thread_id, me)  # same rights as the thread itself
+def proof_attachment_json(
+    a: SupportAttachment | None,
+    *,
+    url_prefix: str = "/api/payments/manual/attachments",
+) -> dict[str, Any] | None:
+    """Serialize a payment proof attachment for support orders and manual payment review."""
+    if a is None:
+        return None
+    return {
+        "id": a.id,
+        "name": a.original_name,
+        "mime": a.mime,
+        "size": a.size,
+        "is_image": a.mime in files.INLINE_MIMES,
+        "url": f"{url_prefix}/{a.id}",
+        "available": bool(a.remote_provider and a.remote_id) or files.resolve(a.path) is not None,
+    }
+
+
+async def serve_attachment(session: AsyncSession, row: SupportAttachment) -> Response:
+    """Deliver a local or remote support attachment with safe headers."""
     if row.remote_provider and row.remote_id:
         return await _remote_attachment(session, row)
     path = files.resolve(row.path)  # only the DB path, and only inside DATA_DIR
@@ -723,6 +748,31 @@ async def get_attachment(
                 except OSError:
                     logging.getLogger(__name__).exception("Could not remove received attachment %s", row.id)
     return StreamingResponse(stream_once(), headers=headers, media_type=row.mime if inline else "application/octet-stream")
+
+
+@router.get("/support/attachments/{attachment_id}")
+async def get_attachment(
+    attachment_id: int, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), session: AsyncSession = Depends(get_session)
+):
+    row = await session.get(SupportAttachment, attachment_id)
+    if row is None:
+        raise HTTPException(404, "Файл не найден")
+    message = await session.get(SupportThreadMessage, row.thread_message_id) if row.thread_message_id else None
+    if message is not None:
+        thread_id = message.thread_id
+    else:
+        user_id = await session.scalar(
+            select(Order.user_id).where(Order.payment_proof_attachment_id == attachment_id).limit(1)
+        )
+        thread_id = (
+            await session.scalar(select(SupportThread.id).where(SupportThread.user_id == user_id).limit(1))
+            if user_id is not None
+            else None
+        )
+        if thread_id is None:
+            raise HTTPException(404, "Файл не найден")
+    await _get_thread(session, thread_id, me)  # same rights as the thread itself
+    return await serve_attachment(session, row)
 
 
 class _LimitedBuffer:
@@ -1062,7 +1112,8 @@ async def transfer(thread_id: int, body: TransferBody, me: Staff = Depends(requi
 
 @router.post("/support/threads/{thread_id}/close")
 async def close(thread_id: int, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), session: AsyncSession = Depends(get_session)):
-    thread = await _get_thread(session, thread_id, me, responsible=True)
+    # Any support member may close a dialog, not only the owner (shared-dialog model).
+    thread = await _get_thread(session, thread_id, me)
     await actions.close_thread(session, thread, me)
     await write_audit(session, me, "support.close", str(thread_id))
     await session.commit()
@@ -1198,13 +1249,15 @@ class InvoiceBody(BaseModel):
 
 @router.post("/support/threads/{thread_id}/invoice", status_code=201)
 async def invoice(thread_id: int, body: InvoiceBody, request: Request, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT, Perm.ORDERS_INVOICE)), session: AsyncSession = Depends(get_session)):
-    # Arbitration handles invoices and claims even when a client manager owns the thread.
-    thread = await _get_thread(session, thread_id, me, responsible=Perm.REFUNDS_MANAGE not in perms_of(me))
+    # Invoices may be issued from any visible thread; the permission gate is ``orders.invoice``.
+    thread = await _get_thread(session, thread_id, me)
     if not body.title.strip():
         raise HTTPException(422, "Укажите название счёта")
     claim, previous = await idempotency.claim(session, request, me.telegram_id, "support.invoice", {"thread_id": thread_id, **body.model_dump(mode="json")})
     if previous is not None:
         return {"order_id": previous}
+    if body.price < TYBEE_PAY_MIN_AMOUNT_RUB and await get_active_provider_name(session) == "tybee_pay":
+        raise HTTPException(422, f"Минимальная сумма счёта для Tybee Pay — {TYBEE_PAY_MIN_AMOUNT_RUB} ₽")
     order = await actions.create_invoice(session, thread, me, body.title.strip(), body.description.strip(), body.price)
     if claim is not None:
         claim.result_id = order.id
@@ -1221,15 +1274,28 @@ class StatusBody(BaseModel):
     refund_reference: str = Field(default="", max_length=500)
 
 
-@router.post("/support/orders/{order_id}/status")
-async def order_status(order_id: int, body: StatusBody, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), session: AsyncSession = Depends(get_session)):
-    """Transitions per ТЗ-2 B.3: delivery/cancel-unpaid by the thread owner, refunds by ``refunds.manage``."""
-    order = await session.scalar(select(Order).where(Order.id == order_id).with_for_update())
+async def _order_thread(
+    session: AsyncSession, order_id: int, me: Staff,
+) -> tuple[Order, SupportThread]:
+    order = await session.get(Order, order_id, with_for_update=True)
     if order is None:
         raise HTTPException(404, "Заказ не найден")
-    thread = await session.scalar(select(SupportThread).where(SupportThread.user_id == order.user_id))
+    thread = await session.scalar(
+        select(SupportThread)
+        .where(SupportThread.user_id == order.user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if thread is None:
-        raise HTTPException(403, "Вы не ведёте ветку этого клиента")
+        raise HTTPException(403, "У клиента нет ветки поддержки")
+    _require_thread_visibility(thread, me)
+    return order, thread
+
+
+@router.post("/support/orders/{order_id}/status")
+async def order_status(order_id: int, body: StatusBody, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), session: AsyncSession = Depends(get_session)):
+    """Allow status changes in visible threads, with ``refunds.manage`` required for refunds."""
+    order, thread = await _order_thread(session, order_id, me)
     previous = order.status
     if body.expected_status is not None and body.expected_status != previous:
         raise HTTPException(409, "Статус уже изменился. Обновите карточку заказа")
@@ -1244,7 +1310,7 @@ async def order_status(order_id: int, body: StatusBody, me: Staff = Depends(requ
     try:
         await actions.change_order_status(
             session, thread, me, order_id, body.status,
-            responsible=_responsible(thread, me) or (body.status == "bought" and Perm.BUYOUT_MANAGE in perms_of(me)),
+            responsible=True,
             can_refund=Perm.REFUNDS_MANAGE in perms_of(me),
         )
     except SupportError as exc:
@@ -1261,19 +1327,9 @@ async def order_status(order_id: int, body: StatusBody, me: Staff = Depends(requ
     return {"ok": True}
 
 
-async def _owned_order(session: AsyncSession, order_id: int, me: Staff) -> tuple[Order, SupportThread]:
-    order = await session.get(Order, order_id)
-    if order is None:
-        raise HTTPException(404, "Заказ не найден")
-    thread = await session.scalar(select(SupportThread).where(SupportThread.user_id == order.user_id))
-    if thread is None or not _responsible(thread, me):
-        raise HTTPException(403, "Вы не ведёте ветку этого клиента")
-    return order, thread
-
-
 @router.post("/support/orders/{order_id}/ping")
 async def order_ping(order_id: int, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), session: AsyncSession = Depends(get_session)):
-    order, thread = await _owned_order(session, order_id, me)
+    order, thread = await _order_thread(session, order_id, me)
     try:
         await actions.ping_order(session, thread, me, order)
     except SupportError as exc:
@@ -1309,7 +1365,7 @@ async def stale_orders(
             "updated_at": _iso(o.updated_at), "last_ping_at": _iso(o.last_ping_at),
             "thread_id": t.id if t is not None else None,
             "client": (u.full_name or str(u.id)),
-            "can_ping": bool(t is not None and _responsible(t, me)),
+            "can_ping": bool(t is not None),
         }
         for o, t, u in rows
     ]
@@ -1321,7 +1377,8 @@ class BanBody(BaseModel):
 
 @router.post("/support/threads/{thread_id}/ban")
 async def ban(thread_id: int, body: BanBody, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), session: AsyncSession = Depends(get_session)):
-    thread = await _get_thread(session, thread_id, me, responsible=True)
+    # Banning a client is a client-level action, so the thread owner is not required.
+    thread = await _get_thread(session, thread_id, me)
     try:
         await actions.set_banned(session, thread, me, body.banned)
     except SupportError as exc:
@@ -1402,10 +1459,7 @@ class ReadBody(BaseModel):
 
 @router.post("/support/threads/{thread_id}/read")
 async def read_thread(thread_id: int, body: ReadBody, me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), session: AsyncSession = Depends(get_session)):
-    thread = await _get_thread(session, thread_id, me, responsible=True)
-    thread = await session.scalar(select(SupportThread).where(SupportThread.id == thread_id).with_for_update().execution_options(populate_existing=True))
-    if not _responsible(thread, me):
-        raise HTTPException(409, "Ответственный изменился")
+    thread = await _get_thread(session, thread_id, me, for_update=True)
     message = await session.get(SupportThreadMessage, body.through_id)
     if not message or message.thread_id != thread_id:
         raise HTTPException(422, "Сообщение не принадлежит диалогу")
