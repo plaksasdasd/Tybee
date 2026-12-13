@@ -13,7 +13,7 @@ from app.db.models import (
     Cover,
     Order,
     OrderStatus,
-    RobokassaPayment,
+    UnbanPayment,
     Staff,
     SupportAttachment,
     SupportOutbox,
@@ -274,12 +274,12 @@ async def list_manual_pending(
 
     unban_rows = (
         await session.execute(
-            select(RobokassaPayment, User, Cover, SupportThread)
-            .join(User, User.id == RobokassaPayment.user_id)
-            .outerjoin(Cover, Cover.id == RobokassaPayment.cover_id)
-            .outerjoin(SupportThread, SupportThread.user_id == RobokassaPayment.user_id)
-            .where(RobokassaPayment.status == "review")
-            .order_by(RobokassaPayment.created_at.desc(), RobokassaPayment.id.desc())
+            select(UnbanPayment, User, Cover, SupportThread)
+            .join(User, User.id == UnbanPayment.user_id)
+            .outerjoin(Cover, Cover.id == UnbanPayment.cover_id)
+            .outerjoin(SupportThread, SupportThread.user_id == UnbanPayment.user_id)
+            .where(UnbanPayment.status == "review")
+            .order_by(UnbanPayment.created_at.desc(), UnbanPayment.id.desc())
         )
     ).all()
 
@@ -376,8 +376,8 @@ async def get_manual_attachment(
     )
     linked_unban = (
         await session.scalar(
-            select(RobokassaPayment.id)
-            .where(RobokassaPayment.proof_attachment_id == attachment_id)
+            select(UnbanPayment.id)
+            .where(UnbanPayment.proof_attachment_id == attachment_id)
             .limit(1)
         )
         if linked_order is None
@@ -541,8 +541,8 @@ async def approve_manual_unban(
     session: AsyncSession = Depends(get_session),
 ):
     payment = await session.scalar(
-        select(RobokassaPayment)
-        .where(RobokassaPayment.id == payment_id)
+        select(UnbanPayment)
+        .where(UnbanPayment.id == payment_id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -617,8 +617,8 @@ async def reject_manual_unban(
     session: AsyncSession = Depends(get_session),
 ):
     payment = await session.scalar(
-        select(RobokassaPayment)
-        .where(RobokassaPayment.id == payment_id)
+        select(UnbanPayment)
+        .where(UnbanPayment.id == payment_id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )

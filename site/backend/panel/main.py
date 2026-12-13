@@ -16,6 +16,7 @@ from app.config import get_settings
 from app.covers.service import CoverError
 from app.db import base as db_base
 from panel import auth, login_bot, support_worker, support_events
+from panel.security import security_headers
 from urllib.parse import urlsplit
 from panel.routes import (
     avito,
@@ -30,7 +31,6 @@ from panel.routes import (
     payments,
     payroll,
     recovery,
-    robokassa,
     staff,
     support,
 )
@@ -106,6 +106,13 @@ def create_app() -> FastAPI:
                 support_events.publish(topic)
         return response
 
+    @app.middleware("http")
+    async def harden_response(request: Request, call_next):
+        response = await call_next(request)
+        for name, value in security_headers(request).items():
+            response.headers.setdefault(name, value)
+        return response
+
     @app.websocket("/api/support/events")
     async def support_events_socket(ws: WebSocket):
         parsed = urlsplit(ws.headers.get("origin", ""))
@@ -150,7 +157,6 @@ def create_app() -> FastAPI:
     app.include_router(logistics.router)
     app.include_router(avito.router)
     app.include_router(payments.router)
-    app.include_router(robokassa.router)
     app.include_router(catalog.router)
     app.include_router(broadcasts.router)
     app.include_router(recovery.router)

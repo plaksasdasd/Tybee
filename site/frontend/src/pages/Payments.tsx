@@ -14,7 +14,7 @@ import { api, fmtDate, json, Me } from "../api";
 import { ListSkeleton, PageSkeleton, SkeletonText } from "../Skeletons";
 import { toast, toastError } from "../Toaster";
 
-type ProviderName = "yookassa" | "robokassa" | "enot" | "lava" | "tybee_pay" | "manual";
+type ProviderName = "yookassa" | "enot" | "lava" | "tybee_pay" | "manual";
 
 type ProviderConfigItem = {
   provider: ProviderName;
@@ -93,7 +93,6 @@ type ManualPendingResponse = {
 
 const PROVIDERS: { id: ProviderName; label: string; description: string }[] = [
   { id: "yookassa", label: "ЮKassa", description: "Приём оплат через API ЮKassa" },
-  { id: "robokassa", label: "Robokassa", description: "Классическая платёжная форма Robokassa" },
   { id: "enot", label: "Enot.io", description: "Инвойсы и вебхуки Enot.io" },
   { id: "lava", label: "Lava", description: "Выставление счетов через Lava Business" },
   { id: "tybee_pay", label: "Tybee Pay", description: "Оплата по ссылке на tybee.ru" },
@@ -249,9 +248,6 @@ function TechnicalUrlsCard({ provider }: { provider: Exclude<ProviderName, "manu
     { label: "Success URL", url: `${origin}/payments/success` },
     { label: "Fail URL", url: `${origin}/payments/fail` },
   ];
-  if (provider === "robokassa") {
-    rows.push({ label: "Result URL (legacy Robokassa)", url: `${origin}/robokassa/result` });
-  }
   return (
     <Card className="card">
       <h2>Технические URL</h2>
@@ -351,8 +347,6 @@ function ProviderSettingsForm({ provider, config, encryptionConfigured, onSaved 
   // Public config state
   const [shopId, setShopId] = useState(String(pub.shop_id ?? ""));
   const [returnUrl, setReturnUrl] = useState(String(pub.return_url ?? ""));
-  const [hashAlgorithm, setHashAlgorithm] = useState(String(pub.hash_algorithm ?? "MD5"));
-  const [isTest, setIsTest] = useState(Boolean(pub.is_test ?? false));
   const [expireMinutes, setExpireMinutes] = useState(String(pub.expire_minutes ?? 60));
   const [successUrl, setSuccessUrl] = useState(String(pub.success_url ?? ""));
   const [failUrl, setFailUrl] = useState(String(pub.fail_url ?? ""));
@@ -379,8 +373,6 @@ function ProviderSettingsForm({ provider, config, encryptionConfigured, onSaved 
     const m = readManualFields(p);
     setShopId(String(p.shop_id ?? ""));
     setReturnUrl(String(p.return_url ?? ""));
-    setHashAlgorithm(String(p.hash_algorithm ?? "MD5"));
-    setIsTest(Boolean(p.is_test ?? false));
     setExpireMinutes(String(p.expire_minutes ?? 60));
     setSuccessUrl(String(p.success_url ?? ""));
     setFailUrl(String(p.fail_url ?? ""));
@@ -426,12 +418,6 @@ function ProviderSettingsForm({ provider, config, encryptionConfigured, onSaved 
     if (provider === "yookassa") {
       return {
         public_config: { shop_id: shopId.trim(), return_url: returnUrl.trim() },
-        secrets: filteredSecrets,
-      };
-    }
-    if (provider === "robokassa") {
-      return {
-        public_config: { shop_id: shopId.trim(), hash_algorithm: hashAlgorithm, is_test: isTest },
         secrets: filteredSecrets,
       };
     }
@@ -532,39 +518,6 @@ function ProviderSettingsForm({ provider, config, encryptionConfigured, onSaved 
                 value={secrets.secret_key ?? ""}
                 onChange={(v) => setSecret("secret_key", v)}
                 placeholderEmpty="live_... или test_..."
-              />
-            </>
-          )}
-
-          {provider === "robokassa" && (
-            <>
-              <label>Идентификатор магазина (shop_id / MerchantLogin)
-                <Input value={shopId} onChange={(e) => setShopId(e.target.value)} maxLength={64} autoComplete="off" required />
-              </label>
-              <label>Алгоритм расчёта хэша
-                <CustomSelect value={hashAlgorithm} onChange={(e) => setHashAlgorithm(e.target.value)}>
-                  {["MD5", "SHA1", "SHA256", "SHA512"].map((alg) => (
-                    <option key={alg} value={alg}>{alg}</option>
-                  ))}
-                </CustomSelect>
-              </label>
-              <label className="row-actions" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-start" }}>
-                <Switch checked={isTest} onCheckedChange={setIsTest} />
-                <span>Тестовый режим (IsTest=1)</span>
-              </label>
-              <SecretField
-                label="Пароль №1"
-                isSet={Boolean(secretsSet.password1)}
-                value={secrets.password1 ?? ""}
-                onChange={(v) => setSecret("password1", v)}
-                placeholderEmpty="Введите Пароль №1"
-              />
-              <SecretField
-                label="Пароль №2"
-                isSet={Boolean(secretsSet.password2)}
-                value={secrets.password2 ?? ""}
-                onChange={(v) => setSecret("password2", v)}
-                placeholderEmpty="Введите Пароль №2"
               />
             </>
           )}

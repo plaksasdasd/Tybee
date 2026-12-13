@@ -143,7 +143,6 @@ type Agent = { telegram_id: number; display_name: string; on_shift: boolean; ope
 
 const PAYMENT_PROVIDER_LABELS: Record<string, string> = {
   yookassa: "ЮKassa",
-  robokassa: "Robokassa",
   enot: "Enot.io",
   lava: "Lava",
   tybee_pay: "Tybee Pay",
@@ -615,6 +614,7 @@ function Chat({ me, id }: { me: Me; id: number }) {
   const [rejectPaymentOrder, setRejectPaymentOrder] = useState<OrderRow | null>(null);
   const [modal, setModal] = useState<"" | "transfer" | "invoice">("");
   const invoiceKey = useRef(newRequestKey());
+  const noteKey = useRef(newRequestKey());
   const [clientOpen, setClientOpen] = useState(false);
   const [orderSearch, setOrderSearch] = useState("");
   const clientTitle = useRef<HTMLDivElement>(null);
@@ -848,9 +848,15 @@ function Chat({ me, id }: { me: Me; id: number }) {
     qc.invalidateQueries({ queryKey: ["support-summary"] });
   };
   const act = useMutation({
-    mutationFn: ({ path, body }: { path: string; body?: unknown }) =>
-      api(`/api/support/${path}`, { method: "POST", ...(body !== undefined ? { body: JSON.stringify(body) } : {}), ...(path.endsWith("/invoice") ? { headers: { "Idempotency-Key": invoiceKey.current } } : {}) }),
-    onSuccess: (_data, variables) => { invoiceKey.current = newRequestKey(); setErr(""); setModal(""); refresh(); toast(doneText(variables.path)); },
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) => {
+      const key = path.endsWith("/invoice") ? invoiceKey.current : path.endsWith("/notes") ? noteKey.current : null;
+      return api(`/api/support/${path}`, {
+        method: "POST",
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        ...(key ? { headers: { "Idempotency-Key": key } } : {}),
+      });
+    },
+    onSuccess: (_data, variables) => { invoiceKey.current = newRequestKey(); noteKey.current = newRequestKey(); setErr(""); setModal(""); refresh(); toast(doneText(variables.path)); },
     onError: (e: Error, variables) => {
       if (e instanceof ApiError && e.reason === "shift_required") {
         setShiftPrompt({

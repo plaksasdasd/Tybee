@@ -68,7 +68,6 @@ class User(Base):
     current_order_id: Mapped[int | None] = mapped_column(BigInteger)
     source: Mapped[str] = mapped_column(String(16), default="telegram")
     avito_user_id: Mapped[int | None] = mapped_column(BigInteger)
-    avito_chat_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     orders: Mapped[list["Order"]] = relationship(back_populates="user")
@@ -82,8 +81,6 @@ class Product(Base):
     title: Mapped[str] = mapped_column(String(256))
     price: Mapped[int] = mapped_column(Integer)
     description: Mapped[str | None] = mapped_column(Text)
-    # Telegram file_id of the product photo supplied by the admin.
-    photo_file_id: Mapped[str | None] = mapped_column(String(256))
     available: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -119,7 +116,7 @@ class Order(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
-    # Set by the Robokassa webhook; rubles, like ``price``. ``paid_staff_id`` is
+    # Set by the payment webhook; rubles, like ``price``. ``paid_staff_id`` is
     # whoever owned the client's support thread at the moment of payment.
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     paid_amount: Mapped[int | None] = mapped_column(Integer)
@@ -213,31 +210,22 @@ class SupportOutbox(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class RobokassaSettings(Base):
-    __tablename__ = "robokassa_settings"
+class UnbanPayment(Base):
+    """An unban-fine invoice. Kept in a provider-neutral table: every payment
+    provider settles unban payments through it, so the name stays generic.
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
-    shop_id: Mapped[str] = mapped_column(String(64), default="")
-    password1_enc: Mapped[str] = mapped_column(Text, default="")
-    password2_enc: Mapped[str] = mapped_column(Text, default="")
-    hash_algorithm: Mapped[str] = mapped_column(String(16), default="MD5")
-    is_test: Mapped[bool] = mapped_column(Boolean, default=False)
-    updated_by: Mapped[int | None] = mapped_column(BigInteger)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    ``provider`` is the payment method the fine was (or will be) paid through;
+    empty until a payment link exists."""
 
-
-class RobokassaPayment(Base):
-    __tablename__ = "robokassa_payments"
+    __tablename__ = "unban_payments"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     amount: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)  # pending review paid rejected
     # Cover the unban payment was started from (confirmation goes back there).
     cover_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    provider: Mapped[str] = mapped_column(String(24), default="robokassa", server_default="robokassa")
+    provider: Mapped[str] = mapped_column(String(24), default="", server_default="")
     external_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     payment_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     payment_url_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -251,7 +239,7 @@ class PaymentSettings(Base):
     __tablename__ = "payment_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False, default=1)
-    active_provider: Mapped[str] = mapped_column(String(24), default="robokassa")
+    active_provider: Mapped[str] = mapped_column(String(24), default="manual")
     updated_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -269,7 +257,7 @@ class TybeePayLink(Base):
 
     code: Mapped[str] = mapped_column(String(32), primary_key=True)
     order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("orders.id"))
-    unban_payment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("robokassa_payments.id"))
+    unban_payment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("unban_payments.id"))
     attempt: Mapped[int] = mapped_column(Integer, server_default="1")
     url: Mapped[str] = mapped_column(Text)
     amount_kop: Mapped[int] = mapped_column(BigInteger)
@@ -287,7 +275,7 @@ class PaymentReference(Base):
     provider: Mapped[str] = mapped_column(String(24), primary_key=True)
     external_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("orders.id"))
-    unban_payment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("robokassa_payments.id"))
+    unban_payment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("unban_payments.id"))
 
 
 class PaymentProviderConfig(Base):
@@ -762,3 +750,15 @@ class SupportTemplate(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     updated_by: Mapped[int | None] = mapped_column(BigInteger)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now(), server_default=func.now(), onupdate=func.now())
+
+
+class SchemaMigration(Base):
+    """One-off data migrations from app.db.base._DATA_PATCHES, applied at most once.
+
+    Schema patches (idempotent DDL) are not recorded here and run on every boot;
+    only data fixes that must not repeat are tracked."""
+
+    __tablename__ = "schema_migrations"
+
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

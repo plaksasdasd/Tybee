@@ -10,17 +10,18 @@ from sqlalchemy import case, func, literal, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import texts
+from app.support.common import ORDER_STATUS_LABELS
 from app.db.models import (
     Cover,
     Order,
     OrderStatus,
     PaymentReference,
-    RobokassaPayment,
+    UnbanPayment,
     SupportOutbox,
     SupportThread,
     User,
 )
-from app.services.payments.base import PROVIDER_LABELS, PaymentTargetKind, WebhookEvent
+from app.services.payments.base import PROVIDER_LABELS, PaymentTargetKind
 from app.services.support_transport import queue_support_message
 from app.support.common import DELIVERY
 
@@ -39,16 +40,14 @@ class SettlementResult:
         "invalid_state",
     ]
     order: Order | None = None
-    unban_payment: RobokassaPayment | None = None
+    unban_payment: UnbanPayment | None = None
 
 
 def _support_external_id(provider: str, order_id: int) -> str:
-    if provider == "robokassa":
-        return f"robokassa:{order_id}"
     return f"payment:{provider}:{order_id}"
 
 
-async def remember_payment_reference(session: AsyncSession, target: Order | RobokassaPayment) -> None:
+async def remember_payment_reference(session: AsyncSession, target: Order | UnbanPayment) -> None:
     is_order = isinstance(target, Order)
     provider = target.payment_provider if is_order else target.provider
     external_id = target.external_payment_id if is_order else target.external_id
@@ -63,7 +62,7 @@ async def remember_payment_reference(session: AsyncSession, target: Order | Robo
 
 
 async def _record_duplicate_payment(
-    session: AsyncSession, target: Order | RobokassaPayment,
+    session: AsyncSession, target: Order | UnbanPayment,
     provider: str, external_id: str | None, amount: Decimal,
 ) -> None:
     is_order = isinstance(target, Order)
@@ -71,7 +70,7 @@ async def _record_duplicate_payment(
     recorded_id = target.external_payment_id if is_order else target.external_id
     if provider == "manual" or (recorded_provider is None and provider != "tybee_pay"):
         return
-    if provider == recorded_provider and (provider == "robokassa" or external_id == recorded_id):
+    if provider == recorded_provider and external_id == recorded_id:
         return
     user = await session.get(User, target.user_id)
     if user is None:
@@ -113,7 +112,7 @@ async def handle_paid_after_cancel(
             user_id=order.user_id,
             order_id=order.id,
             kind="status:refund_pending",
-            body=f"📦 Заказ #{order.id}: новый статус — <b>{texts.STATUS_LABELS['refund_pending']}</b>",
+            body=f"📦 Заказ #{order.id}: новый статус — <b>{ORDER_STATUS_LABELS['refund_pending']}</b>",
             cover_id=order.cover_id,
         )
     )
@@ -229,8 +228,8 @@ async def finalize_unban_payment(
 ) -> SettlementResult:
     """Atomically settle an unban fine payment within the caller's transaction (no commit)."""
     payment = await session.scalar(
-        select(RobokassaPayment)
-        .where(RobokassaPayment.id == payment_id)
+        select(UnbanPayment)
+        .where(UnbanPayment.id == payment_id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -283,9 +282,9 @@ async def resolve_target_by_external_id(
             Order.payment_provider == provider,
             Order.external_payment_id == external_id,
         ),
-        select(literal("unban"), RobokassaPayment.id).where(
-            RobokassaPayment.provider == provider,
-            RobokassaPayment.external_id == external_id,
+        select(literal("unban"), UnbanPayment.id).where(
+            UnbanPayment.provider == provider,
+            UnbanPayment.external_id == external_id,
         ),
         select(
             case((PaymentReference.order_id.is_not(None), "order"), else_="unban"),
@@ -297,20 +296,3 @@ async def resolve_target_by_external_id(
         kind, target_id = matches[0]
         return kind, target_id
     return None, None
-
-
-async def resolve_robokassa_target(
-    session: AsyncSession, event: WebhookEvent,
-) -> PaymentTargetKind | None:
-    if event.target_kind is not None:
-        return event.target_kind
-
-    # Legacy links signed only InvId. Accept them when it identifies a single record.
-    candidates = select(
-        select(Order.id).where(Order.id == event.target_id).exists(),
-        select(RobokassaPayment.id).where(RobokassaPayment.id == event.target_id).exists(),
-    )
-    order_exists, unban_exists = (await session.execute(candidates)).one()
-    if order_exists == unban_exists:
-        return None
-    return "order" if order_exists else "unban"

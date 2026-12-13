@@ -108,7 +108,6 @@ def _parse_invoice_target(value: Any) -> tuple[int | None, PaymentTargetKind | N
 from app.services.payments.providers.enot import EnotProvider
 from app.services.payments.providers.lava import LavaProvider
 from app.services.payments.providers.manual import ManualProvider
-from app.services.payments.providers.robokassa import RobokassaProvider
 from app.services.payments.providers.tybee_pay import TybeePayProvider
 from app.services.payments.providers.yookassa import YooKassaProvider
 
@@ -117,7 +116,6 @@ tybee_pay_provider = TybeePayProvider()
 _PROVIDERS: dict[str, PaymentProvider] = {
     provider.name: provider
     for provider in (
-        RobokassaProvider(),
         YooKassaProvider(),
         EnotProvider(),
         LavaProvider(),

@@ -204,7 +204,6 @@ function Layout({ me }: { me: Me }) {
           {has("covers.manage") && <Route path="/login-bot" element={<LoginBot />} />}
           {has("avito.manage") && <Route path="/avito" element={<Avito />} />}
           {anyPayments && <Route path="/payments" element={<Payments />} />}
-          <Route path="/robokassa" element={<Navigate to="/payments" replace />} />
           {has("recovery.import") && <Route path="/recovery" element={<Recovery />} />}
           {has("catalog.manage") && <Route path="/catalog" element={<Catalog />} />}
           {has("broadcast.send") && <Route path="/broadcasts" element={<Broadcasts />} />}

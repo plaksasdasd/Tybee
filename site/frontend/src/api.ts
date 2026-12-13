@@ -12,9 +12,37 @@ export class NetworkError extends Error {
 const TIMEOUT_MS = 20_000;
 // Uploads can be several megabytes on a phone connection: give them room.
 const UPLOAD_TIMEOUT_MS = 120_000;
+const CSRF_SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
 
-export async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+let csrfToken: string | null = null;
+let csrfPending: Promise<string> | null = null;
+
+/** The session carries the CSRF token; one extra GET is cheaper than a stale-token 403. */
+function loadCsrfToken(): Promise<string> {
+  if (csrfToken) return Promise.resolve(csrfToken);
+  if (!csrfPending) {
+    csrfPending = (async () => {
+      try {
+        const res = await fetch("/api/auth/csrf", { credentials: "same-origin" });
+        if (!res.ok) throw new ApiError(res.status, "Не удалось получить CSRF-токен");
+        const body = await res.json() as { token?: unknown };
+        if (typeof body.token !== "string" || !body.token) throw new ApiError(500, "Сервер не выдал CSRF-токен");
+        csrfToken = body.token;
+        return body.token;
+      } catch (e) {
+        if (e instanceof ApiError) throw e;
+        throw new NetworkError(navigator.onLine === false ? "Нет подключения к интернету" : "Сервер не ответил. Проверьте соединение");
+      } finally {
+        csrfPending = null;
+      }
+    })();
+  }
+  return csrfPending;
+}
+
+async function send<T>(path: string, init: RequestInit, withCsrf: boolean): Promise<T> {
   const headers: Record<string, string> = { "X-Requested-With": "tybee-panel" };
+  if (withCsrf) headers["X-CSRF-Token"] = await loadCsrfToken();
   if (init.body && !(init.body instanceof FormData)) headers["Content-Type"] = "application/json";
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), init.body instanceof FormData ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS);
@@ -39,6 +67,22 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
     return res.status === 204 ? (undefined as T) : await res.json();
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+export async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  const mutating = !CSRF_SAFE.has(method);
+  try {
+    return await send<T>(path, init, mutating);
+  } catch (e) {
+    // A tab that outlived a re-login keeps the old token. The server marks that
+    // case, so fetch a fresh token and replay the request exactly once.
+    if (mutating && e instanceof ApiError && e.status === 403 && e.reason === "csrf") {
+      csrfToken = null;
+      return await send<T>(path, init, true);
+    }
+    throw e;
   }
 }
 
@@ -95,7 +139,8 @@ export const PAYOUT_STATUS: Record<string, { label: string; cls: string }> = {
 
 export const AUDIT_GROUPS: Record<string, string> = {
   auth: "Вход", staff: "Сотрудники", support: "Поддержка", finance: "Финансы", catalog: "Каталог",
-  cover: "Боты-обложки", avito: "Авито", robokassa: "Robokassa", payments: "Платежи", broadcast: "Рассылки",
+  cover: "Боты-обложки", avito: "Авито", payments: "Платежи", broadcast: "Рассылки",
+  login_bot: "Бот входа", logistics: "Логистика",
 };
 export const AUDIT_ACTIONS: Record<string, string> = {
   "support.note": "Внутренняя заметка",
@@ -155,6 +200,7 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   "catalog.box.update": "Изменён Mystery Box",
   "catalog.box.delete": "Удалён Mystery Box",
   "cover.create": "Создан бот-обложка",
+  "cover.archive": "Бот-обложка архивирован",
   "cover.enable": "Бот-обложка включён",
   "cover.disable": "Бот-обложка выключен",
   "cover.toggle": "Бот-обложка включён / выключен",
@@ -169,13 +215,17 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   "avito.profile.check": "Проверка ключей Авито",
   "avito.profile.subscribe": "Подписка на уведомления Авито",
   "avito.settings.update": "Изменён адрес webhook Авито",
-  "robokassa.update": "Изменены настройки Robokassa",
   "payments.active": "Смена активной платёжной системы",
   "payments.provider.update": "Обновление настроек платёжной системы",
   "payments.manual.approve": "Подтверждение ручной оплаты заказа",
   "payments.manual.reject": "Отклонение ручной оплаты заказа",
   "payments.manual.unban_approve": "Подтверждение ручной оплаты разбана",
   "payments.manual.unban_reject": "Отклонение ручной оплаты разбана",
+  "login_bot.update": "Изменён бот входа",
+  "logistics.create": "Создана заявка на логистику",
+  "logistics.approve": "Заявка на логистику одобрена",
+  "logistics.reject": "Заявка на логистику отклонена",
+  "logistics.paid": "Перевод по заявке подтверждён",
   "support.recovery.execute": "Импортирована старая история поддержки",
   "broadcast.create": "Запущена рассылка",
   "broadcast.test": "Тестовая рассылка себе",
@@ -196,7 +246,6 @@ export const PERM_LABELS: Record<string, string> = {
   "orders.operations.view": "Просмотр операций по заказам",
   "refunds.manage": "Возвраты",
   "recovery.import": "Импорт старой истории",
-  "robokassa.manage": "Настройки Robokassa",
   "payments.manage": "Настройка платёжных систем",
   "payments.approve": "Проверка и подтверждение оплат",
   "staff.manage": "Управление сотрудниками",

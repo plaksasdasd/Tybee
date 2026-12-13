@@ -5,7 +5,6 @@ import logging
 from aiohttp import web
 
 from app.db.base import session_factory
-from app.robokassa_webhook import _payment_page
 from app.services.payments.base import (
     PROVIDER_NAMES,
     PaymentProviderError,
@@ -16,12 +15,24 @@ from app.services.payments.providers import get_provider
 from app.services.payments.settlement import (
     finalize_order_payment,
     finalize_unban_payment,
-    resolve_robokassa_target,
     resolve_target_by_external_id,
 )
 from app.services.payments.tybee_pay import settle_tybee_webhook
 
 logger = logging.getLogger(__name__)
+
+
+def _payment_page(title: str, message: str) -> web.Response:
+    return web.Response(
+        text=(
+            "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            f"<title>{title}</title></head>"
+            "<body style=\"font-family:sans-serif;max-width:640px;margin:15vh auto;padding:24px;text-align:center\">"
+            f"<h1>{title}</h1><p>{message}</p></body></html>"
+        ),
+        content_type="text/html",
+    )
 
 
 async def handle_payment_success(_request: web.Request) -> web.Response:
@@ -60,10 +71,7 @@ async def handle_provider_webhook(request: web.Request) -> web.Response:
         raw_body = b""
     else:
         raw_body = await request.read()
-        if request.method == "POST" and (
-            content_type == "application/x-www-form-urlencoded"
-            or provider == "robokassa"
-        ):
+        if request.method == "POST" and content_type == "application/x-www-form-urlencoded":
             post_data = await request.post()
             form_data = {str(k): str(v) for k, v in post_data.items() if isinstance(v, str)}
 
@@ -104,20 +112,16 @@ async def handle_provider_webhook(request: web.Request) -> web.Response:
             await session.commit()
             return web.json_response({"ok": True})
 
-        if provider == "robokassa":
-            target_id = event.target_id
-            target_kind = await resolve_robokassa_target(session, event)
-        else:
-            if not event.external_id:
-                return web.Response(status=400, text="Missing provider payment ID")
-            target_kind, target_id = await resolve_target_by_external_id(
-                session, provider, event.external_id
-            )
-            if target_kind is not None and (
-                (event.target_kind is not None and event.target_kind != target_kind)
-                or (event.target_id is not None and event.target_id != target_id)
-            ):
-                return web.Response(status=409, text="Payment target mismatch")
+        if not event.external_id:
+            return web.Response(status=400, text="Missing provider payment ID")
+        target_kind, target_id = await resolve_target_by_external_id(
+            session, provider, event.external_id
+        )
+        if target_kind is not None and (
+            (event.target_kind is not None and event.target_kind != target_kind)
+            or (event.target_id is not None and event.target_id != target_id)
+        ):
+            return web.Response(status=409, text="Payment target mismatch")
 
         if target_kind is None or target_id is None:
             return web.Response(status=404, text="Payment target not found")
@@ -141,8 +145,6 @@ async def handle_provider_webhook(request: web.Request) -> web.Response:
 
         if result.status in {"paid", "already_paid", "paid_after_cancel"}:
             await session.commit()
-            if provider == "robokassa":
-                return web.Response(text=f"OK{target_id}")
             return web.json_response({"ok": True})
         if result.status == "not_found":
             return web.Response(status=404, text="Payment target not found")

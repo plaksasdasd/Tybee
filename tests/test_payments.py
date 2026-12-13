@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site" / "backend"))
 
 from aiogram.types import CallbackQuery, Message
-from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -31,8 +30,7 @@ from app.db.models import (
     OrderStatus,
     PaymentProviderConfig,
     PaymentSettings,
-    RobokassaPayment,
-    RobokassaSettings,
+    UnbanPayment,
     Staff,
     StaffRole,
     SupportInbox,
@@ -222,54 +220,20 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
             await session.commit()
 
     async def test_migrate_payment_settings_and_idempotency(self) -> None:
-        with patch("app.services.secret_box.get_settings", return_value=_SECRET_SETTINGS):
-            async with self.factory() as session:
-                session.add(
-                    RobokassaSettings(
-                        id=1,
-                        shop_id="rk-shop",
-                        password1_enc=encrypt_secret("rk-pass-1"),
-                        password2_enc=encrypt_secret("rk-pass-2"),
-                        hash_algorithm="SHA256",
-                        is_test=True,
-                        updated_by=2001,
-                    )
-                )
-                await session.commit()
+        await migrate_payment_settings(factory=self.factory)
 
-            await migrate_payment_settings(factory=self.factory)
+        async with self.factory() as session:
+            settings_row = await session.get(PaymentSettings, 1)
+            self.assertIsNotNone(settings_row)
+            self.assertEqual(settings_row.active_provider, "manual")
+            self.assertEqual(
+                await session.scalar(select(func.count()).select_from(PaymentProviderConfig)), 0
+            )
 
-            async with self.factory() as session:
-                settings_row = await session.get(PaymentSettings, 1)
-                self.assertIsNotNone(settings_row)
-                self.assertEqual(settings_row.active_provider, "robokassa")
+        await migrate_payment_settings(factory=self.factory)
 
-                rk_cfg = await session.get(PaymentProviderConfig, "robokassa")
-                self.assertIsNotNone(rk_cfg)
-                self.assertTrue(rk_cfg.enabled)
-                self.assertEqual(
-                    rk_cfg.public_config,
-                    {"shop_id": "rk-shop", "hash_algorithm": "SHA256", "is_test": True},
-                )
-                self.assertEqual(rk_cfg.updated_by, 2001)
-                self.assertNotIn("rk-pass-1", rk_cfg.secrets_enc)
-                self.assertNotIn("rk-pass-2", rk_cfg.secrets_enc)
-                self.assertEqual(
-                    json.loads(decrypt_secret(rk_cfg.secrets_enc)),
-                    {"password1": "rk-pass-1", "password2": "rk-pass-2"},
-                )
-
-                # Mutate active_provider to verify second run is a no-op.
-                settings_row.active_provider = "manual"
-                await session.commit()
-
-            await migrate_payment_settings(factory=self.factory)
-
-            async with self.factory() as session:
-                self.assertEqual(await session.scalar(select(func.count()).select_from(PaymentSettings)), 1)
-                self.assertEqual(await session.scalar(select(func.count()).select_from(PaymentProviderConfig)), 1)
-                settings_row = await session.get(PaymentSettings, 1)
-                self.assertEqual(settings_row.active_provider, "manual")
+        async with self.factory() as session:
+            self.assertEqual(await session.scalar(select(func.count()).select_from(PaymentSettings)), 1)
 
     async def test_panel_active_provider_requires_configured_provider(self) -> None:
         async with self.factory() as session:
@@ -861,7 +825,7 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
             async with self.factory() as session:
                 user = await session.get(User, 1001)
                 user.is_banned = True
-                session.add(RobokassaPayment(id=payment_id, user_id=user.id, amount=50, status="pending"))
+                session.add(UnbanPayment(id=payment_id, user_id=user.id, amount=50, status="pending"))
                 await session.commit()
             http = _FakeHttpSession([_FakeResponse(200, {"ok": True, "paylink": link})])
             async with self.factory() as session:
@@ -897,7 +861,7 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
             async with self.factory() as session:
                 order = await session.get(Order, 150_000_000)
                 (await session.get(User, 1001)).is_banned = True
-                session.add(RobokassaPayment(id=order.id, user_id=1001, amount=100))
+                session.add(UnbanPayment(id=order.id, user_id=1001, amount=100))
                 instr = await prepare_order_payment(session, order, http_session=create_http)
                 await session.commit()
 
@@ -988,7 +952,7 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(order.status, OrderStatus.APPROVED.value)
                 self.assertEqual(order.paid_amount, 100)
                 self.assertEqual(order.payment_provider, "enot")
-                self.assertEqual((await session.get(RobokassaPayment, order.id)).status, "pending")
+                self.assertEqual((await session.get(UnbanPayment, order.id)).status, "pending")
                 self.assertTrue((await session.get(User, 1001)).is_banned)
 
     async def test_lava_create_and_webhooks(self) -> None:
@@ -1181,7 +1145,7 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
         async with self.factory() as session:
             user = await session.get(User, 1001)
             user.is_banned = True
-            p_approve = RobokassaPayment(
+            p_approve = UnbanPayment(
                 id=2_000_000_001,
                 user_id=1001,
                 amount=500,
@@ -1189,7 +1153,7 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
                 provider="manual",
                 proof_attachment_id=11,
             )
-            p_reject = RobokassaPayment(
+            p_reject = UnbanPayment(
                 id=2_000_000_002,
                 user_id=1001,
                 amount=500,
@@ -1212,7 +1176,7 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rej, {"ok": True, "payment_status": "pending"})
 
             async with self.factory() as session:
-                rejected_row = await session.get(RobokassaPayment, 2_000_000_002)
+                rejected_row = await session.get(UnbanPayment, 2_000_000_002)
                 self.assertEqual(rejected_row.status, "pending")
                 self.assertIsNone(rejected_row.proof_attachment_id)
                 self.assertTrue((await session.get(User, 1001)).is_banned)
@@ -1223,7 +1187,7 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app_res, {"ok": True, "status": "paid", "payment_status": "paid"})
 
         async with self.factory() as session:
-            approved_row = await session.get(RobokassaPayment, 2_000_000_001)
+            approved_row = await session.get(UnbanPayment, 2_000_000_001)
             self.assertEqual(approved_row.status, "paid")
             self.assertEqual(approved_row.approved_by, 2002)
             self.assertFalse((await session.get(User, 1001)).is_banned)
@@ -1296,41 +1260,6 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(event.status, "succeeded")
         self.assertEqual(event.target_id, 42)
-
-    async def test_robokassa_legacy_passwords_preserved_on_first_save_without_migration(self) -> None:
-        with patch("app.services.secret_box.get_settings", return_value=_SECRET_SETTINGS):
-            async with self.factory() as session:
-                session.add(
-                    RobokassaSettings(
-                        id=1,
-                        shop_id="legacy-shop",
-                        password1_enc=encrypt_secret("legacy-p1"),
-                        password2_enc=encrypt_secret("legacy-p2"),
-                        hash_algorithm="MD5",
-                        is_test=False,
-                        updated_by=2001,
-                    )
-                )
-                await session.commit()
-
-            async with self.factory() as session:
-                admin = await session.get(Staff, 2001)
-                updated = await update_provider_config(
-                    "robokassa",
-                    ProviderUpdateBody(
-                        public_config={"shop_id": "new-shop", "hash_algorithm": "SHA256", "is_test": True},
-                        secrets={},
-                    ),
-                    admin,
-                    session,
-                )
-                self.assertTrue(updated["configured"])
-                self.assertEqual(updated["secrets_set"], {"password1": True, "password2": True})
-
-            async with self.factory() as session:
-                cfg = await load_provider_config(session, "robokassa")
-                self.assertEqual(cfg.public["shop_id"], "new-shop")
-                self.assertEqual(cfg.secrets, {"password1": "legacy-p1", "password2": "legacy-p2"})
 
     async def test_manual_length_validation_and_long_caption_fallback(self) -> None:
         adapter = ManualProvider()
@@ -1405,7 +1334,7 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
             user = await session.get(User, 1001)
             user.is_banned = True
             uc = UserCover(user_id=1001, cover_id=1, state=UserState.AWAIT_PAYMENT_RECEIPT.value, current_order_id=150_000_000)
-            unban = RobokassaPayment(
+            unban = UnbanPayment(
                 id=2_000_000_010,
                 user_id=1001,
                 amount=500,
@@ -1502,14 +1431,14 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
                 price=300,
                 payment_provider="manual",
             )
-            unban_reject = RobokassaPayment(
+            unban_reject = UnbanPayment(
                 id=2_000_000_020,
                 user_id=1001,
                 amount=500,
                 status="review",
                 provider="manual",
             )
-            unban_approve = RobokassaPayment(
+            unban_approve = UnbanPayment(
                 id=2_000_000_021,
                 user_id=avito_user.id,
                 amount=500,
@@ -1578,40 +1507,6 @@ class PaymentsTestCase(unittest.IsolatedAsyncioTestCase):
                 )
             )
             self.assertIsNotNone(avito_note)
-
-    async def test_robokassa_multipart_webhook(self) -> None:
-        with patch("app.services.secret_box.get_settings", return_value=_SECRET_SETTINGS):
-            await self._configure_provider(
-                "robokassa",
-                {"shop_id": "rk-shop", "hash_algorithm": "MD5", "is_test": False},
-                {"password1": "p1", "password2": "p2"},
-                activate=True,
-            )
-
-            async with self.factory() as session:
-                session.add(RobokassaPayment(id=150_000_000, user_id=1001, amount=100))
-                (await session.get(User, 1001)).is_banned = True
-                await session.commit()
-
-            sig = hashlib.md5(b"100.00:150000000:p2:Shp_kind=unban").hexdigest().upper()
-            form = FormData(default_to_multipart=True)
-            form.add_field("OutSum", "100.00")
-            form.add_field("InvId", "150000000")
-            form.add_field("SignatureValue", sig)
-            form.add_field("Shp_kind", "unban")
-
-            app = create_web_application()
-            with patch("app.services.payments.webhooks.session_factory", self.factory):
-                async with TestClient(TestServer(app)) as client:
-                    resp = await client.post("/payments/robokassa/webhook", data=form)
-                    self.assertEqual(resp.status, 200)
-                    self.assertEqual(await resp.text(), "OK150000000")
-
-        async with self.factory() as session:
-            order = await session.get(Order, 150_000_000)
-            self.assertEqual(order.status, OrderStatus.AWAITING_PAYMENT.value)
-            self.assertEqual((await session.get(RobokassaPayment, order.id)).status, "paid")
-            self.assertFalse((await session.get(User, 1001)).is_banned)
 
     async def test_manual_structured_fields_roundtrip(self) -> None:
         adapter = ManualProvider()
