@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from statistics import median
 from typing import Any
 
 from sqlalchemy import func, select
@@ -35,10 +34,10 @@ from app.db.models import (
     PayrollSetting,
     Staff,
     SupportReview,
-    SupportThreadMessage,
 )
 from app.finance import ledger
 from app.finance.common import FinanceError
+from app.support import metrics
 from app.timeutil import MSK
 
 SUPPORT_ROLES = (
@@ -90,11 +89,6 @@ def rub(kop: int) -> str:
     return f"{sign}{text},{rest:02d}" if rest else f"{sign}{text}"
 
 
-def _awake(value: datetime) -> datetime:
-    """SQLite returns naive timestamps; the app stores UTC everywhere."""
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-
-
 # --------------------------------------------------------------------- settings
 async def get_config(session: AsyncSession) -> dict[str, int]:
     row = await session.get(PayrollSetting, 1)
@@ -142,80 +136,17 @@ class Quality:
 
 
 async def _messages(session: AsyncSession, staff_id: int, lo: datetime, hi: datetime) -> tuple[int, float]:
-    count, total_len = (
-        await session.execute(
-            select(
-                func.count(),
-                func.coalesce(func.sum(func.length(SupportThreadMessage.body)), 0),
-            ).where(
-                SupportThreadMessage.direction == "staff",
-                SupportThreadMessage.kind == "message",
-                SupportThreadMessage.staff_id == staff_id,
-                SupportThreadMessage.created_at >= lo,
-                SupportThreadMessage.created_at < hi,
-            )
-        )
-    ).one()
-    count = int(count or 0)
-    return count, (float(total_len or 0) / count if count else 0.0)
+    volume = await metrics.message_volume(session, [staff_id], lo, hi)
+    count, total_len = volume.get(staff_id, (0, 0))
+    return count, (float(total_len) / count if count else 0.0)
 
 
 async def _accepted_clients(
     session: AsyncSession, staff_id: int, lo: datetime, hi: datetime
 ) -> tuple[int, float | None]:
     """New clients this member answered first inside the period, and the median first answer."""
-    initiated = (
-        select(SupportThreadMessage.thread_id)
-        .where(SupportThreadMessage.direction == "system", SupportThreadMessage.kind == "initiate")
-        .scalar_subquery()
-    )
-    first_msg_id = (
-        select(func.min(SupportThreadMessage.id))
-        .where(SupportThreadMessage.direction == "staff", SupportThreadMessage.kind == "message")
-        .group_by(SupportThreadMessage.thread_id)
-        .scalar_subquery()
-    )
-    first = (
-        await session.execute(
-            select(SupportThreadMessage.thread_id, SupportThreadMessage.id, SupportThreadMessage.created_at).where(
-                SupportThreadMessage.id.in_(first_msg_id),
-                SupportThreadMessage.direction == "staff",
-                SupportThreadMessage.staff_id == staff_id,
-                SupportThreadMessage.created_at >= lo,
-                SupportThreadMessage.created_at < hi,
-                # A dialog the agent started is not a new client, even if the client answers.
-                ~SupportThreadMessage.thread_id.in_(initiated),
-            )
-        )
-    ).all()
-    if not first:
-        return 0, None
-
-    thread_ids = [row.thread_id for row in first]
-    client_rows = (
-        await session.execute(
-            select(SupportThreadMessage.thread_id, SupportThreadMessage.id, SupportThreadMessage.created_at).where(
-                SupportThreadMessage.thread_id.in_(thread_ids),
-                SupportThreadMessage.direction == "client",
-            )
-        )
-    ).all()
-    first_by_thread = {row.thread_id: row.id for row in first}
-    last_client: dict[int, tuple[int, datetime]] = {}
-    for thread_id, message_id, created_at in client_rows:
-        if message_id >= first_by_thread[thread_id]:
-            continue
-        known = last_client.get(thread_id)
-        if known is None or message_id > known[0]:
-            last_client[thread_id] = (message_id, created_at)
-
-    waits: list[float] = []
-    for thread_id, message_id, created_at in first:
-        known = last_client.get(thread_id)
-        if known is None or created_at is None:
-            continue
-        waits.append(max(0.0, (_awake(created_at) - _awake(known[1])).total_seconds()))
-    return len(first), (median(waits) if waits else None)
+    counts, waits = await metrics.first_replies(session, [staff_id], lo, hi)
+    return counts.get(staff_id, 0), waits.get(staff_id)
 
 
 def _score(waits: float | None, avg_chars: float, config: dict[str, int]) -> Quality:
@@ -251,36 +182,13 @@ async def _fines(session: AsyncSession, staff_id: int, lo: datetime, hi: datetim
 
 
 async def _reviews(session: AsyncSession, staff_id: int, lo: datetime, hi: datetime) -> int:
-    return int(
-        await session.scalar(
-            select(func.count())
-            .select_from(SupportReview)
-            .where(
-                SupportReview.staff_id == staff_id,
-                SupportReview.confirmed.is_(True),
-                SupportReview.rating >= 5,
-                SupportReview.created_at >= lo,
-                SupportReview.created_at < hi,
-            )
-        )
-        or 0
-    )
+    reviews = await metrics.top_reviews(session, [staff_id], lo, hi)
+    return reviews.get(staff_id, 0)
 
 
 async def _orders(session: AsyncSession, staff_id: int, lo: datetime, hi: datetime) -> tuple[int, int]:
-    count, rubles = (
-        await session.execute(
-            select(func.count(), func.coalesce(func.sum(Order.paid_amount), 0)).where(
-                Order.paid_staff_id == staff_id,
-                Order.paid_at.is_not(None),
-                Order.paid_at >= lo,
-                Order.paid_at < hi,
-                Order.paid_amount.is_not(None),
-                Order.refunded_at.is_(None),
-            )
-        )
-    ).one()
-    return int(count or 0), int(rubles or 0) * 100
+    orders = await metrics.paid_orders(session, [staff_id], lo, hi)
+    return orders.get(staff_id, (0, 0))
 
 
 # ------------------------------------------------------------------------ report

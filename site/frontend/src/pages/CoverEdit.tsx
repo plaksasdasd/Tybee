@@ -14,6 +14,7 @@ import {
   BANNER_LABELS, bannerUsage, BUTTON_LABELS, buttonUsage, KEYBOARDS, SAMPLE, STATUS_LABELS, TEXT_GROUPS, TEXT_META,
 } from "../coverMeta";
 import { fillPlain, fillPlaceholders, phChip, TgButton, TgEditHandle, TgMessage, visibleLength } from "../tg";
+import { plural } from "../lib/text";
 import { EmojiPicker } from "../emoji";
 
 type Tab = "visual" | "main" | "texts" | "buttons" | "statuses" | "banners";
@@ -761,13 +762,6 @@ function BotSimulator({ draft, spec, banners, sample, keyboard, onText, onButton
     </div>
   </div>;
 }
-
-const plural = (n: number, one: string, few: string, many: string) => {
-  const m10 = n % 10, m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
-};
 
 // ------------------------------------------------------------- banners tab
 function BannerCard({ name, banners, onHover }: { name: string; banners: Banners; onHover: (n: string | null) => void }) {

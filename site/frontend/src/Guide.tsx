@@ -240,14 +240,6 @@ const COVERS: Step = {
   to: "/covers",
 };
 
-const LOGIN_BOT: Step = {
-  icon: "covers",
-  title: "Бот входа",
-  target: "nav:/login-bot",
-  text: "Отдельный бот для сотрудников: через него входят в панель по Telegram, без пароля. Настройки — в разделе «Бот входа».",
-  to: "/login-bot",
-};
-
 const CATALOG: Step = {
   icon: "catalog",
   title: "Каталог",
@@ -262,14 +254,6 @@ const BROADCASTS: Step = {
   target: "nav:/broadcasts",
   text: "Сообщения по сегментам клиентов. Перед отправкой видно, сколько человек получит сообщение; история рассылок сохраняется.",
   to: "/broadcasts",
-};
-
-const AVITO: Step = {
-  icon: "avito",
-  title: "Avito",
-  target: "nav:/avito",
-  text: "Подключение и настройка чатов Avito. Такие диалоги приходят в те же обращения, но отвечать нужно из их ветки — бот Telegram туда не пишет.",
-  to: "/avito",
 };
 
 const NOTIFY: Step = {
@@ -667,7 +651,6 @@ export function GuideDialog({ me, open, onOpenChange, onMenuChange }: {
   const top = box ? Math.max(0, box.top) : 0;
   const bottom = box ? Math.max(0, viewport.h - box.top - box.height) : 0;
   const left = box ? Math.max(0, box.left) : 0;
-  const right = box ? Math.max(0, viewport.w - box.left - box.width) : 0;
   const holeH = box ? Math.max(0, Math.min(box.height, viewport.h - top)) : 0;
   const holeW = box ? Math.max(0, Math.min(box.width, viewport.w - left)) : 0;
   // The phone drawer is already a focused overlay: dimming it again would hide

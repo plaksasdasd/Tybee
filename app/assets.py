@@ -8,9 +8,7 @@ class Banner(str, Enum):
     PROFILE = "profile"
     ORDER_CHOICE = "order_choice"
     ARTICLE = "article"
-    MYSTERY = "mystery"
     PAYMENT = "payment"
-    ALMOST = "almost"
     APPROVED = "approved"
     REJECTED = "rejected"
 

@@ -107,7 +107,6 @@ export const BANNER_LABELS: Record<string, string> = {
   order_choice: "Выбор способа заказа",
   article: "Артикул",
   payment: "Оплата",
-  almost: "Почти готово",
   approved: "Заявка одобрена",
   rejected: "Заявка отклонена",
 };
@@ -154,4 +153,5 @@ export const SAMPLE: Record<string, string> = {
   price_part: " — 4 990 ₽",
   requisites: "СБП +7 999 000-00-00 (Т-Банк), Иван И.",
   instruction: "Укажите номер заказа в комментарии к переводу.",
+  status: "В работе",
 };

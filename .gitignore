@@ -47,5 +47,6 @@ desktop.ini
 # --- Local notes and agent memory ------------------------------------------
 /My/
 /.agents/
+/graphify-out/
 opencode*.json
 *.log

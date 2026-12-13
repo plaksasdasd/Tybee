@@ -21,13 +21,10 @@ from panel.audit import write_audit
 from panel.auth import csrf_guard, require_perm
 from panel.deps import get_session
 from panel.permissions import Perm
+from panel.routes.common import http_error as _wrap
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"], dependencies=[Depends(csrf_guard)])
 manage = require_perm(Perm.CATALOG_MANAGE)
-
-
-def _wrap(exc: CatalogError) -> HTTPException:
-    return HTTPException(exc.status, str(exc))
 
 
 # ------------------------------------------------------------------ products

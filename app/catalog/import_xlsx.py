@@ -260,7 +260,7 @@ async def import_products(session: AsyncSession, data: bytes, choices: dict[str,
                 setattr(product, key, getattr(row, key))
             result.updated += 1
         else:
-            session.add(Product(**row_json(row), photo_file_id=None))
+            session.add(Product(**row_json(row)))
             result.added += 1
     await session.flush()
     return result

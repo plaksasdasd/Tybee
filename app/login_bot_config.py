@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 
 from app.config import get_settings
+from app.storage import atomic_write
 
 
 def token() -> str:
@@ -19,12 +18,10 @@ def token() -> str:
 
 def save(value: str) -> None:
     directory = Path(get_settings().data_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=".login-bot-", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"token": value}, f)
-        os.replace(name, directory / "login_bot.json")
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    atomic_write(
+        directory / "login_bot.json",
+        json.dumps({"token": value}).encode("utf-8"),
+        mode=0o600,
+        prefix=".login-bot-",
+        suffix=".tmp",
+    )

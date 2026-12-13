@@ -14,7 +14,6 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
@@ -26,6 +25,7 @@ from app.covers import registry
 from app.db import base as db_base
 from app.db.models import Broadcast, Cover
 from app.support import attachments as files
+from app.timeutil import now as _now
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +36,6 @@ MAX_RETRY_AFTER = 5
 
 BotProvider = Callable[[int], Bot | None]
 Sleeper = Callable[[float], Awaitable[None]]
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 async def next_broadcast_id() -> int | None:

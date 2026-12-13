@@ -23,6 +23,7 @@ from panel.audit import write_audit
 from panel.auth import csrf_guard, require_perm
 from panel.deps import get_session
 from panel.permissions import Perm
+from panel.routes.common import iso
 
 router = APIRouter(prefix="/api/avito", tags=["avito"], dependencies=[Depends(csrf_guard)])
 SLUG_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
@@ -34,16 +35,12 @@ def make_client(client_id: str, client_secret: str, account_id: int | None) -> A
     return AvitoClient(client_id, client_secret, account_id=account_id)
 
 
-def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
-
-
 def _json(p: AvitoProfile, clients: int = 0) -> dict[str, Any]:
     return {
         "id": p.id, "slug": p.slug, "title": p.title, "client_id": p.client_id, "account_id": p.account_id,
         "enabled": p.enabled, "last_error": p.last_error, "clients": clients,
         "webhook_subscribed": p.webhook_secret_hash is not None,
-        "created_at": _iso(p.created_at), "updated_at": _iso(p.updated_at),
+        "created_at": iso(p.created_at), "updated_at": iso(p.updated_at),
     }
 
 

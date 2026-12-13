@@ -6,25 +6,7 @@
     <title>Тайби — панель управления</title>
     <meta name="theme-color" content="#f5f7fb" />
     <meta name="color-scheme" content="light" />
-    <script>
-      // Apply the theme before the first paint so dark mode never flashes light.
-      // No saved choice means the panel follows the system setting.
-      (function () {
-        try {
-          var saved = localStorage.getItem("tybee:theme");
-          var systemDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-          var dark = saved === "dark" || (saved !== "light" && systemDark);
-          var root = document.documentElement;
-          if (dark) root.dataset.theme = "dark";
-          root.style.colorScheme = dark ? "dark" : "light";
-          var color = dark ? "#0b0f19" : "#f5f7fb";
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", color);
-          var scheme = document.querySelector('meta[name="color-scheme"]');
-          if (scheme) scheme.setAttribute("content", dark ? "dark" : "light");
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-boot.js"></script>
     <link rel="preload" as="font" type="font/woff" crossorigin href="/fonts/Gilroy-Regular.woff" />
     <link rel="preload" as="font" type="font/woff" crossorigin href="/fonts/Gilroy-Medium.woff" />
     <link rel="preload" as="font" type="font/woff" crossorigin href="/fonts/Gilroy-Semibold.woff" />

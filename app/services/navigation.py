@@ -82,12 +82,7 @@ async def _forget(session: AsyncSession, cover_id: int, media: _Media) -> None:
 
 
 async def _drop_screen(bot: Bot, session: AsyncSession, user: User, uc: UserCover) -> None:
-    """Best-effort removal of the stale screen message before replacing it.
-
-    Needed only for uneditable leftovers — e.g. a plain-text screen saved by an
-    older bot version: such a message cannot be converted to a photo by an
-    edit, so it must go.
-    """
+    """Best-effort removal of the current screen before posting a standalone text message."""
     if uc.screen_message_id is None:
         return
     try:
@@ -186,9 +181,8 @@ async def show_screen(
     freshly uploaded product photo cache its file_id for this cover.
 
     Falls back gracefully: if a cached file_id is stale/invalid it is dropped and
-    the banner is re-uploaded from disk; if the message can't be edited at all
-    (e.g. a legacy text screen saved by an older bot version) a new one is sent
-    and the uneditable one removed.
+    the banner is re-uploaded from disk; if the message cannot be edited at all a
+    new one is sent.
     """
     if banner is None:
         banner = Banner.WELCOME
@@ -236,6 +230,5 @@ async def show_screen(
             else:
                 logger.info("Could not edit screen for %s, resending: %s", user.id, exc)
 
-    # The old screen is of another kind (or uneditable) — replace it entirely.
-    await _drop_screen(bot, session, user, uc)
+    # The old screen is gone or uneditable — send a fresh one.
     await _send_fresh(bot, session, user, uc, media, caption, keyboard)

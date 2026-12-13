@@ -118,8 +118,39 @@ def require_perm(*perms: Perm):
 
 
 async def csrf_guard(request: Request) -> None:
-    if request.method not in ("GET", "HEAD", "OPTIONS") and not request.headers.get("x-requested-with"):
-        raise HTTPException(403, "Отсутствует заголовок X-Requested-With")
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site not in ("same-origin", "none"):
+        raise _csrf_error()
+    if not request.headers.get("x-requested-with"):
+        raise _csrf_error()
+    expected = request.session.get("csrf_token")
+    provided = request.headers.get("x-csrf-token")
+    if not isinstance(expected, str) or not isinstance(provided, str):
+        raise _csrf_error()
+    if not hmac.compare_digest(expected, provided):
+        raise _csrf_error()
+
+
+def _csrf_error() -> HTTPException:
+    return HTTPException(
+        403, "Неверный CSRF-токен. Обновите страницу и повторите действие.",
+        headers={"X-Tybee-Reason": "csrf"},
+    )
+
+
+def _csrf_token(request: Request) -> str:
+    token = request.session.get("csrf_token")
+    if not isinstance(token, str) or len(token) < 32:
+        token = secrets.token_urlsafe(32)
+        request.session["csrf_token"] = token
+    return token
+
+
+@router.get("/csrf")
+async def csrf_token(request: Request) -> dict[str, str]:
+    return {"token": _csrf_token(request)}
 
 
 def staff_json(staff: Staff) -> dict[str, Any]:
@@ -362,15 +393,30 @@ async def dev_login(
 
 @router.post("/logout", dependencies=[Depends(csrf_guard)])
 async def logout(request: Request, session: AsyncSession = Depends(get_session)) -> dict[str, bool]:
-    staff = await session_staff(session, request.session)
     token = request.session.get("session_token")
+    staff = None
+    try:
+        staff = await session_staff(session, request.session)
+    except Exception:  # noqa: BLE001 - a broken lookup must not keep the session alive
+        logger.exception("Logout could not resolve the session's employee")
+        await session.rollback()
+    request.session.clear()
+    # Revoke first and commit before ending the shift: if the shift bookkeeping
+    # fails, the bearer token must already be dead.
     if isinstance(token, str):
         await session.execute(delete(PanelSession).where(PanelSession.token_hash == _session_hash(token)))
-    request.session.clear()
+        await session.commit()
     # Leaving the panel ends the shift: otherwise threads keep landing on someone who is gone.
-    if staff is not None and await end_shift(session, staff, LOGOUT):
-        await write_audit(session, staff, "support.shift", str(staff.telegram_id), {"on_shift": False, "reason": LOGOUT})
-    await session.commit()
+    if staff is not None:
+        try:
+            if await end_shift(session, staff, LOGOUT):
+                await write_audit(session, staff, "support.shift", str(staff.telegram_id), {"on_shift": False, "reason": LOGOUT})
+                await session.commit()
+            else:
+                await session.rollback()
+        except Exception:  # noqa: BLE001 - logout must still succeed
+            logger.exception("Logout could not end the shift")
+            await session.rollback()
     return {"ok": True}
 
 

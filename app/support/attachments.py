@@ -10,13 +10,13 @@ import io
 import warnings
 import mimetypes
 import os
-import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from app.config import get_settings
+from app.storage import atomic_write
 
 MB = 1024 * 1024
 TELEGRAM_DOWNLOAD_LIMIT = 20 * MB  # Bot API getFile limit
@@ -106,19 +106,7 @@ def store_bytes(data: bytes, *, kind: str, mime: str, original_name: str) -> Sto
     now = datetime.now(timezone.utc)
     rel = Path("attachments") / f"{now:%Y}" / f"{now:%m}" / f"{uuid.uuid4()}{_ext(original_name, mime)}"
     target = data_root() / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".", suffix=".part")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    atomic_write(target, data, mode=0o600)
     return StoredFile(
         kind=kind,
         mime=mime or "application/octet-stream",

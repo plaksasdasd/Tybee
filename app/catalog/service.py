@@ -1,8 +1,6 @@
 """Products, Mystery Boxes, product photos and statistics (formerly the bots' /admin panel)."""
 from __future__ import annotations
 
-import os
-import tempfile
 from typing import Any
 
 from sqlalchemy import delete, func, or_, select
@@ -11,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.catalog.common import ARTICLE_RE, DESCRIPTION_MAX, CatalogError, check_price, check_title
 from app.db.models import Cover, CoverProductPhoto, MysteryBox, Order, Product, User, UserCover
 from app.services.product_photos import product_photo_path
+from app.storage import atomic_write
 from app.support.attachments import validate_image
 from app.support.common import ORDER_STATUS_LABELS
 
@@ -21,7 +20,7 @@ PHOTO_MAX_BYTES = 10 * 1024 * 1024
 def product_json(p: Product) -> dict[str, Any]:
     return {
         "id": p.id, "article": p.article, "title": p.title, "price": p.price, "description": p.description,
-        "available": p.available, "has_photo": product_photo_path(p.id).is_file() or bool(p.photo_file_id),
+        "available": p.available, "has_photo": product_photo_path(p.id).is_file(),
     }
 
 
@@ -77,7 +76,7 @@ async def create_product(
         raise CatalogError(f"Артикул {article} уже существует", 409)
     product = Product(
         article=article, title=check_title(title), price=check_price(price),
-        description=_check_description(description), photo_file_id=None, available=available,
+        description=_check_description(description), available=available,
     )
     session.add(product)
     await session.flush()
@@ -123,22 +122,6 @@ async def delete_product(session: AsyncSession, product: Product) -> None:
     await session.flush()
 
 
-def _atomic_write(path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".part")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
 async def set_product_photo(session: AsyncSession, product: Product, data: bytes) -> str:
     """Store the photo where the bots look for it and drop every cached Telegram file_id:
     each cover re-uploads it on the next show (ТЗ-2, D.2). Returns the MIME type."""
@@ -149,9 +132,8 @@ async def set_product_photo(session: AsyncSession, product: Product, data: bytes
     mime = validate_image(data)
     if mime is None:
         raise CatalogError("Допустимы только JPEG, PNG и WebP")
-    _atomic_write(product_photo_path(product.id), data)
+    atomic_write(product_photo_path(product.id), data)
     await session.execute(delete(CoverProductPhoto).where(CoverProductPhoto.product_id == product.id))
-    product.photo_file_id = None
     await session.flush()
     return mime
 

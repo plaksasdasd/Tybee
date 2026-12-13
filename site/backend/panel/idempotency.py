@@ -9,12 +9,26 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import IdempotentRequest
 
-async def claim(session: AsyncSession, request: Request, actor: int, action: str, payload: dict):
+_KEY_RE = re.compile(r"[a-zA-Z0-9-]{16,64}")
+
+
+def header(request: Request, message: str = "Некорректный Idempotency-Key") -> str:
+    """Validated raw header; the panel always supplies one."""
     raw = request.headers.get("Idempotency-Key")
     if raw is None:
-        return None, None  # backwards compatibility; panel always supplies one
-    if not re.fullmatch(r"[a-zA-Z0-9-]{16,64}", raw):
-        raise HTTPException(422, "Некорректный Idempotency-Key")
+        raise HTTPException(422, "Не передан заголовок Idempotency-Key")
+    if not _KEY_RE.fullmatch(raw):
+        raise HTTPException(422, message)
+    return raw
+
+
+def request_key(request: Request, actor: int, message: str = "Некорректный Idempotency-Key") -> str:
+    """Stable per-employee key for message idempotency (not the generic claim table)."""
+    return f"{actor}:{header(request, message)}"
+
+
+async def claim(session: AsyncSession, request: Request, actor: int, action: str, payload: dict):
+    raw = header(request)
     key = hashlib.sha256(f"{actor}:{action}:{raw}".encode()).hexdigest()
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":")).encode()).hexdigest()
     dialect = session.get_bind().dialect.name

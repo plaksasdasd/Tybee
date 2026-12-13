@@ -14,15 +14,15 @@ client 5, a paid order 10, a review 20. They rank people, they are not money.
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime
-from statistics import median
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Order, Staff, StaffShift, SupportReview, SupportThreadMessage
+from app.db.models import Staff, StaffShift, SupportThreadMessage
+from app.support import metrics
 from app.support.common import now as server_now, ts
 from app.timeutil import PERIODS, period_range
 
@@ -30,20 +30,8 @@ WEIGHTS = {"message": 1, "new_client": 5, "order": 10, "review": 20}
 
 
 async def _messages(session: AsyncSession, ids: list[int], lo: datetime, hi: datetime) -> Counter[int]:
-    rows = (
-        await session.execute(
-            select(SupportThreadMessage.staff_id, func.count())
-            .where(
-                SupportThreadMessage.direction == "staff",
-                SupportThreadMessage.kind == "message",
-                SupportThreadMessage.staff_id.in_(ids),
-                SupportThreadMessage.created_at >= lo,
-                SupportThreadMessage.created_at < hi,
-            )
-            .group_by(SupportThreadMessage.staff_id)
-        )
-    ).all()
-    return Counter({int(staff_id): int(count or 0) for staff_id, count in rows})
+    volume = await metrics.message_volume(session, ids, lo, hi)
+    return Counter({staff_id: count for staff_id, (count, _) in volume.items()})
 
 
 async def _closed(session: AsyncSession, ids: list[int], lo: datetime, hi: datetime) -> Counter[int]:
@@ -67,104 +55,15 @@ async def _first_replies(
     session: AsyncSession, ids: list[int], lo: datetime, hi: datetime
 ) -> tuple[Counter[int], dict[int, float | None]]:
     """Threads answered first by the agent inside the period, and the median first answer."""
-    initiated = (
-        select(SupportThreadMessage.thread_id)
-        .where(SupportThreadMessage.direction == "system", SupportThreadMessage.kind == "initiate")
-        .scalar_subquery()
-    )
-    first_staff_message = (
-        select(func.min(SupportThreadMessage.id))
-        .where(SupportThreadMessage.direction == "staff", SupportThreadMessage.kind == "message")
-        .group_by(SupportThreadMessage.thread_id)
-        .scalar_subquery()
-    )
-    first = (
-        await session.execute(
-            select(
-                SupportThreadMessage.staff_id,
-                SupportThreadMessage.thread_id,
-                SupportThreadMessage.id,
-                SupportThreadMessage.created_at,
-            ).where(
-                SupportThreadMessage.id.in_(first_staff_message),
-                SupportThreadMessage.staff_id.in_(ids),
-                SupportThreadMessage.created_at >= lo,
-                SupportThreadMessage.created_at < hi,
-                # Dialogs started by staff are not new clients.
-                ~SupportThreadMessage.thread_id.in_(initiated),
-            )
-        )
-    ).all()
-    new_clients = Counter({int(row.staff_id): 0 for row in first})
-    for row in first:
-        new_clients[int(row.staff_id)] += 1
-    if not first:
-        return new_clients, {}
-
-    thread_ids = {row.thread_id for row in first}
-    client_rows = (
-        await session.execute(
-            select(
-                SupportThreadMessage.thread_id,
-                SupportThreadMessage.id,
-                SupportThreadMessage.created_at,
-            ).where(
-                SupportThreadMessage.thread_id.in_(thread_ids),
-                SupportThreadMessage.direction == "client",
-            )
-        )
-    ).all()
-    first_by_thread = {row.thread_id: row.id for row in first}
-    last_client: dict[int, tuple[int, datetime]] = {}
-    for thread_id, message_id, created_at in client_rows:
-        if message_id >= first_by_thread[thread_id]:
-            continue
-        known = last_client.get(thread_id)
-        if known is None or message_id > known[0]:
-            last_client[thread_id] = (message_id, created_at)
-
-    waits: dict[int, list[float]] = defaultdict(list)
-    for row in first:
-        known = last_client.get(row.thread_id)
-        if known is None or row.created_at is None:
-            continue
-        waits[int(row.staff_id)].append(max(0.0, ts(row.created_at) - ts(known[1])))
-    return new_clients, {staff_id: median(values) for staff_id, values in waits.items()}
+    return await metrics.first_replies(session, ids, lo, hi)
 
 
 async def _orders(session: AsyncSession, ids: list[int], lo: datetime, hi: datetime) -> dict[int, tuple[int, int]]:
-    rows = (
-        await session.execute(
-            select(Order.paid_staff_id, func.count(), func.coalesce(func.sum(Order.paid_amount), 0))
-            .where(
-                Order.paid_staff_id.in_(ids),
-                Order.paid_at.is_not(None),
-                Order.paid_at >= lo,
-                Order.paid_at < hi,
-                Order.paid_amount.is_not(None),
-                Order.refunded_at.is_(None),
-            )
-            .group_by(Order.paid_staff_id)
-        )
-    ).all()
-    return {int(staff_id): (int(count or 0), int(rubles or 0) * 100) for staff_id, count, rubles in rows}
+    return await metrics.paid_orders(session, ids, lo, hi)
 
 
 async def _reviews(session: AsyncSession, ids: list[int], lo: datetime, hi: datetime) -> Counter[int]:
-    rows = (
-        await session.execute(
-            select(SupportReview.staff_id, func.count())
-            .where(
-                SupportReview.staff_id.in_(ids),
-                SupportReview.confirmed.is_(True),
-                SupportReview.rating >= 5,
-                SupportReview.created_at >= lo,
-                SupportReview.created_at < hi,
-            )
-            .group_by(SupportReview.staff_id)
-        )
-    ).all()
-    return Counter({int(staff_id): int(count or 0) for staff_id, count in rows})
+    return await metrics.top_reviews(session, ids, lo, hi)
 
 
 async def _worked(

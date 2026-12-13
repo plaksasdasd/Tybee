@@ -33,17 +33,6 @@ async def open_profile(
     await show_screen(bot, session, user, uc, Banner.PROFILE, caption, inline.profile_menu(cid))
 
 
-@router.callback_query(F.data == "profile:offer")
-async def show_offer(
-    call: CallbackQuery, bot: Bot, session: AsyncSession, user: User, uc: UserCover
-) -> None:
-    await call.answer()  # stop the button spinner before the slow screen edit
-    cid = uc.cover_id
-    await show_screen(
-        bot, session, user, uc, Banner.PROFILE, cover_text(cid, "OFFER"), inline.back_to_profile(cid)
-    )
-
-
 @router.callback_query(F.data == "profile:orders")
 async def show_orders(
     call: CallbackQuery, bot: Bot, session: AsyncSession, user: User, uc: UserCover

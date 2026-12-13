@@ -37,6 +37,7 @@ from app.services.payments.gateway import prepare_order_payment
 from app.services.support_transport import get_open_conversation
 from app.states import UserState
 from app.support import attachments as files
+from app.support.common import ORDER_STATUS_LABELS
 
 logger = logging.getLogger(__name__)
 _TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
@@ -178,7 +179,7 @@ async def _deliver_avito(
         body = texts.AVITO_PING.format(
             order_id=order.id,
             title=order.title or "Заказ",
-            status=texts.STATUS_LABELS.get(order.status, order.status),
+            status=ORDER_STATUS_LABELS.get(order.status, order.status),
         )
         instruction = await prepare_order_payment(session, order) if order.status == "awaiting_payment" else None
         if instruction is not None:

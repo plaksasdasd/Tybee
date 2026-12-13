@@ -1,7 +1,7 @@
 """Thread assignment: claim, transfer and release on deactivation."""
 from __future__ import annotations
 
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Staff, SupportThread, SupportThreadMessage

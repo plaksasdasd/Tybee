@@ -12,27 +12,21 @@ from app.support.attachments import StoredFile
 
 
 async def get_or_create_avito_user(
-    session: AsyncSession, avito_user_id: int, chat_id: str, name: str = ""
+    session: AsyncSession, avito_user_id: int, name: str = ""
 ) -> User:
-    """The client is the Avito author (one person across all profiles and chats).
-
-    ``users.avito_chat_id`` is kept as the last chat for compatibility; routing uses ``avito_chats``."""
+    """The client is the Avito author (one person across all profiles and chats)."""
     user = await session.get(User, AVITO_ID_BASE + avito_user_id)
     if user is None:
         user = await session.scalar(
             select(User).where(User.source == "avito", User.avito_user_id == avito_user_id).limit(1)
         )
-    if user is None:
-        user = await session.scalar(select(User).where(User.avito_chat_id == chat_id))
     if user is not None:
-        user.avito_chat_id = chat_id
         return user
     user = User(
         id=AVITO_ID_BASE + avito_user_id,
         full_name=name or f"Avito {avito_user_id}",
         source="avito",
         avito_user_id=avito_user_id,
-        avito_chat_id=chat_id,
     )
     session.add(user)
     try:

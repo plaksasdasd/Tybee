@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -15,15 +15,12 @@ from app.db.models import Staff, StaffInvite, StaffRole
 from panel.audit import write_audit
 from panel.auth import csrf_guard, require_perm, staff_json, verify_telegram_login, issue_session
 from app.login_bot_config import token as login_bot_token
+from app.timeutil import now as _now
 from panel.deps import get_session
 from panel.permissions import ROLE_LABELS, Perm, can_manage
 
 INVITE_TTL = timedelta(days=7)
 router = APIRouter(prefix="/api", tags=["invites"], dependencies=[Depends(csrf_guard)])
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _expired(inv: StaffInvite) -> bool:

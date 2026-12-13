@@ -22,13 +22,10 @@ from panel.auth import csrf_guard, require_perm
 from app.login_bot_config import token as login_bot_token
 from panel.deps import get_session
 from panel.permissions import Perm
+from panel.routes.common import iso
 
 router = APIRouter(prefix="/api/broadcasts", tags=["broadcasts"], dependencies=[Depends(csrf_guard)])
 manage = require_perm(Perm.BROADCAST_SEND)
-
-
-def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
 
 
 def _json(b: Broadcast, slugs: dict[int, str]) -> dict[str, Any]:
@@ -36,8 +33,8 @@ def _json(b: Broadcast, slugs: dict[int, str]) -> dict[str, Any]:
         "id": b.id, "status": b.status, "body": b.body, "has_image": bool(b.image_path),
         "covers": [slugs.get(c, str(c)) for c in (b.cover_ids or [])],
         "total": b.total or 0, "sent": b.sent or 0, "failed": b.failed or 0, "fail_reasons": b.fail_reasons or {},
-        "created_by": b.created_by, "created_at": _iso(b.created_at), "started_at": _iso(b.started_at),
-        "finished_at": _iso(b.finished_at),
+        "created_by": b.created_by, "created_at": iso(b.created_at), "started_at": iso(b.started_at),
+        "finished_at": iso(b.finished_at),
     }
 
 

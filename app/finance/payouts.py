@@ -3,18 +3,13 @@
 Every transition is one ``UPDATE ... WHERE status = <expected>``; losing the race means rowcount 0."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import FinanceOperation, PayoutRequest, Staff
 from app.finance import ledger, payroll as payroll_rules
 from app.finance.common import MAX_KOP, FinanceError
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
+from app.timeutil import now as _now
 
 
 async def request(

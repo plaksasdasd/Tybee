@@ -1,8 +1,6 @@
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
 import { api, json, NetworkError } from "../api";
 import { CustomSelect } from "../Controls";
 import { Skeleton } from "../Skeletons";
@@ -33,13 +31,9 @@ export default function Login() {
   const [changingLogin, setChangingLogin] = useState(false);
   const [devStaff, setDevStaff] = useState<DevStaff[] | null>(null);
   const [devId, setDevId] = useState(() => window.localStorage.getItem(DEV_PICK_KEY) ?? "");
-  const qc = useQueryClient();
-  const nav = useNavigate();
 
-  const done = useCallback(async () => {
-    await qc.invalidateQueries({ queryKey: ["me"] });
-    nav("/", { replace: true });
-  }, [qc, nav]);
+  // A full reload picks up the strict CSP of the panel and drops the login-page state.
+  const done = useCallback(() => { window.location.replace("/"); }, []);
 
   useEffect(() => { api("/api/auth/config").then(setCfg).catch((e) => setError(e.message)); }, []);
 
@@ -48,7 +42,7 @@ export default function Login() {
   useEffect(() => {
     if (!cfg?.bot_username || !box.current || !widgetHostOk()) return;
     (window as any).onTelegramAuth = async (user: unknown) => {
-      try { await api("/api/auth/telegram", json("POST", user)); await done(); }
+      try { await api("/api/auth/telegram", json("POST", user)); done(); }
       catch (e: any) { setError(e.message); }
     };
     const s = document.createElement("script");
@@ -126,7 +120,7 @@ export default function Login() {
     try {
       setError("");
       await api("/api/auth/dev-login", json("POST", devId ? { telegram_id: Number(devId) } : {}));
-      await done();
+      done();
     }
     catch (e: any) { setError(e.message); }
   };

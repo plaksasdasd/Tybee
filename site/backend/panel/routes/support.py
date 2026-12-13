@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import asyncio
 import html
 import logging
@@ -44,12 +44,9 @@ from panel.audit import write_audit
 from panel.auth import csrf_guard, current_staff, require_perm
 from panel.deps import get_session
 from panel.permissions import Perm, perms_of
+from panel.routes.common import iso as _iso
 
 router = APIRouter(prefix="/api", tags=["support"], dependencies=[Depends(csrf_guard)])
-
-
-def _iso(value: datetime | None) -> str | None:
-    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat() if value else None
 
 
 def _require_thread_visibility(thread: SupportThread, me: Staff) -> None:
@@ -913,10 +910,7 @@ async def start_client_dialog(
     session: AsyncSession = Depends(get_session),
 ):
     """Start (or reopen) a dialog with any client who has a live bot, first message included."""
-    request_key = request.headers.get("Idempotency-Key")
-    if request_key and not re.fullmatch(r"[a-zA-Z0-9-]{16,64}", request_key):
-        raise HTTPException(422, "Неверный ключ отправки")
-    key = f"{me.telegram_id}:{request_key}" if request_key else None
+    key = idempotency.request_key(request, me.telegram_id, "Неверный ключ отправки")
     if key:
         previous = await session.scalar(
             select(SupportThreadMessage).where(SupportThreadMessage.request_key == key)
@@ -1009,10 +1003,7 @@ async def reply(thread_id: int, request: Request, me: Staff = Depends(require_pe
     thread = await session.scalar(select(SupportThread).where(SupportThread.id == thread_id).with_for_update().execution_options(populate_existing=True))
     if thread is None:
         raise HTTPException(404, "Ветка не найдена")
-    request_key = request.headers.get("Idempotency-Key")
-    if request_key and not re.fullmatch(r"[a-zA-Z0-9-]{16,64}", request_key):
-        raise HTTPException(422, "Неверный ключ отправки")
-    key = f"{me.telegram_id}:{request_key}" if request_key else None
+    key = idempotency.request_key(request, me.telegram_id, "Неверный ключ отправки")
     if key:
         previous = await session.scalar(select(SupportThreadMessage).where(SupportThreadMessage.request_key == key))
         if previous:
@@ -1487,10 +1478,7 @@ async def add_note(thread_id: int, body: NoteBody, request: Request, me: Staff =
     thread = await session.scalar(select(SupportThread).where(SupportThread.id == thread_id).with_for_update().execution_options(populate_existing=True))
     if thread is None:
         raise HTTPException(404, "Ветка не найдена")
-    key = request.headers.get("Idempotency-Key")
-    if key and not re.fullmatch(r"[a-zA-Z0-9-]{16,64}", key):
-        raise HTTPException(422, "Неверный ключ заметки")
-    key = f"{me.telegram_id}:{key}" if key else None
+    key = idempotency.request_key(request, me.telegram_id, "Неверный ключ заметки")
     existing = await session.scalar(select(SupportThreadMessage).where(SupportThreadMessage.request_key == key)) if key else None
     if existing:
         if existing.thread_id != thread_id or existing.direction != "internal":

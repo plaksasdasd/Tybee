@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -16,12 +16,13 @@ from app.db.models import FinanceOperation, Order, PayoutRequest, Staff, Support
 from app.finance import ledger, payouts, reports
 from app.finance import notify as fnotify
 from app.finance.common import FinanceError, day_range, rub_to_kop
-from app.support.common import STATUS_LABELS
+from app.support.common import ORDER_STATUS_LABELS
 from panel import idempotency
 from panel.audit import write_audit
 from panel.auth import csrf_guard, current_staff, require_perm
 from panel.deps import get_session
 from panel.permissions import Perm, manageable_roles, perms_of
+from panel.routes.common import http_error as _wrap, iso
 
 router = APIRouter(prefix="/api", tags=["finance"], dependencies=[Depends(csrf_guard)])
 
@@ -30,14 +31,6 @@ _KIND_LABELS = {
     "salary": "Зарплата", "bonus": "Премия", "fine": "Штраф", "adjustment": "Корректировка",
     "payout": "Выплата", "reversal": "Отмена операции",
 }
-
-
-def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
-
-
-def _wrap(exc: FinanceError) -> HTTPException:
-    return HTTPException(exc.status, str(exc))
 
 
 def require_any(*perms: Perm):
@@ -71,7 +64,7 @@ def _op_json(op: FinanceOperation, names: dict[int, str], reversed_ids: set[int]
         "period": op.period, "comment": op.comment, "created_by": op.created_by,
         "created_by_name": names.get(op.created_by) if op.created_by else None,
         "payout_id": op.payout_id, "reversal_of": op.reversal_of,
-        "reversed": op.id in reversed_ids, "created_at": _iso(op.created_at),
+        "reversed": op.id in reversed_ids, "created_at": iso(op.created_at),
     }
 
 
@@ -193,9 +186,9 @@ def _payout_json(p: PayoutRequest, names: dict[int, str], *, requisites: bool) -
         "id": p.id, "staff_id": p.staff_id, "staff_name": names.get(p.staff_id, str(p.staff_id)),
         "amount_kop": p.amount_kop, "status": p.status, "comment": p.comment,
         "requisites": p.requisites if requisites else None,
-        "decided_by_name": names.get(p.decided_by) if p.decided_by else None, "decided_at": _iso(p.decided_at),
+        "decided_by_name": names.get(p.decided_by) if p.decided_by else None, "decided_at": iso(p.decided_at),
         "decision_comment": p.decision_comment, "paid_by_name": names.get(p.paid_by) if p.paid_by else None,
-        "paid_at": _iso(p.paid_at), "paid_reference": p.paid_reference, "created_at": _iso(p.created_at),
+        "paid_at": iso(p.paid_at), "paid_reference": p.paid_reference, "created_at": iso(p.created_at),
     }
 
 
@@ -490,7 +483,7 @@ async def my_threads(me: Staff = Depends(require_perm(Perm.SUPPORT_CHAT)), sessi
             "client": {"id": t.user_id, "name": (users[t.user_id].full_name if t.user_id in users else "") or str(t.user_id),
                        "username": users[t.user_id].username if t.user_id in users else None},
             "orders": [
-                {"id": o.id, "title": o.title, "price": o.price, "status": o.status, "status_label": STATUS_LABELS.get(o.status, o.status)}
+                {"id": o.id, "title": o.title, "price": o.price, "status": o.status, "status_label": ORDER_STATUS_LABELS.get(o.status, o.status)}
                 for o in orders.get(t.user_id, [])[:10]
             ],
         }

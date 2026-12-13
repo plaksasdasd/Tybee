@@ -12,6 +12,11 @@ MSK = timezone(timedelta(hours=3))
 PERIODS = ("day", "week", "month")
 
 
+def now() -> datetime:
+    """UTC now; the single clock source for service code."""
+    return datetime.now(timezone.utc)
+
+
 def period_start(period: str, now: datetime) -> datetime:
     """Local (MSK) start of the current day, ISO week (Monday) or calendar month."""
     if period not in PERIODS:

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from app.avito_webhook import _prune_rate_keys, _rate_key, _requests
 from app.config import Settings
-from app.covers.service import _atomic_write
+from app.storage import atomic_write
 from app.support.attachments import secure_storage, store_bytes
 
 
@@ -68,9 +68,9 @@ class FilePermissionTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "config.yaml"
             banner = Path(directory) / "welcome.png"
-            with patch("app.covers.service.os.chmod", wraps=os.chmod) as chmod:
-                _atomic_write(config, b"token: secret")
-                _atomic_write(banner, b"image")
+            with patch("app.storage.os.chmod", wraps=os.chmod) as chmod:
+                atomic_write(config, b"token: secret", mode=0o600)
+                atomic_write(banner, b"image")
             self.assertEqual(chmod.call_args_list[0].args[1], 0o600)
             self.assertEqual(chmod.call_args_list[1].args[1], 0o644)
 

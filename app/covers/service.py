@@ -10,7 +10,6 @@ import copy
 import logging
 import os
 import shutil
-import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -23,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.covers import loader, spec
 from app.db.models import Cover, Order, UserCover
+from app.storage import atomic_write
 
 logger = logging.getLogger(__name__)
 _UPGRADE_SECTIONS = ("statuses", "texts", "buttons")
@@ -46,22 +46,6 @@ async def get_cover(session: AsyncSession, slug: str) -> Cover:
 
 def cover_folder(cover: Cover) -> Path:
     return loader.resolve_path(cover.path)
-
-
-def _atomic_write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.chmod(tmp, 0o600 if path.name == "config.yaml" else 0o644)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
 
 
 async def _check_token_free(session: AsyncSession, token: str, exclude_cover_id: int | None = None) -> None:
@@ -102,7 +86,7 @@ async def create_cover(
         errors = loader.validate_config_data(data)
         if errors:
             raise CoverError("конфигурация не прошла проверку", errors, status=422)
-        _atomic_write(target / "config.yaml", loader.dump_config(data).encode("utf-8"))
+        atomic_write(target / "config.yaml", loader.dump_config(data).encode("utf-8"), mode=0o600)
         errors = loader.validate_cover_folder(target)
         if errors:
             raise CoverError("обложка не прошла проверку", errors, status=422)
@@ -171,7 +155,7 @@ async def write_config(session: AsyncSession, cover: Cover, patch: dict[str, Any
         elif old != value:
             changed.append(key)
     if changed:
-        _atomic_write(cover_folder(cover) / "config.yaml", loader.dump_config(merged).encode("utf-8"))
+        atomic_write(cover_folder(cover) / "config.yaml", loader.dump_config(merged).encode("utf-8"), mode=0o600)
     return changed
 
 
@@ -194,7 +178,7 @@ def replace_banner(cover: Cover, name: str, data: bytes) -> list[str]:
     from app.support.attachments import validate_image
     if validate_image(data) != "image/png":
         raise CoverError("Некорректное изображение PNG", status=422)
-    _atomic_write(cover_folder(cover) / "banners" / f"{name}.png", data)
+    atomic_write(cover_folder(cover) / "banners" / f"{name}.png", data)
     return [f"banners/{name}"]
 
 
@@ -265,7 +249,7 @@ def upgrade_config_keys(folders: Iterable[str | os.PathLike[str]] | None = None)
                     current[key] = value
                     added.append(f"{section}.{key}")
         if added:
-            _atomic_write(config_path, loader.dump_config(data).encode("utf-8"))
+            atomic_write(config_path, loader.dump_config(data).encode("utf-8"), mode=0o600)
             logger.info("cover %s: config.yaml upgraded, added keys: %s", folder.name, ", ".join(added))
             changed[folder.name] = added
     return changed

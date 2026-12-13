@@ -11,7 +11,6 @@ FULFILLMENT_STATUSES: tuple[tuple[str, str], ...] = (
     ("awaiting_pickup", "📬 Ожидает получения"),
     ("received", "✅ Получен"),
 )
-STATUS_LABELS = dict(FULFILLMENT_STATUSES)
 
 # All 16 order statuses in UI order: the 13 original ones, then refunds/cancel (ТЗ-2, B.1).
 ORDER_STATUSES: tuple[tuple[str, str], ...] = (
