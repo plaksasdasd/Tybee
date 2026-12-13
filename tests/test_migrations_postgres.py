@@ -68,9 +68,13 @@ class MigrationsPostgresTestCase(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 await self._init()
         self.assertIn("Data migration 'boom' failed", str(ctx.exception))
+
+        # The failed boot rolled back completely (create_all included): a normal
+        # boot starts clean and records only the real migrations, never 'boom'.
+        await self._init()
         async with self.factory() as session:
-            count = await session.scalar(select(func.count()).select_from(SchemaMigration))
-        self.assertEqual(count, 0)
+            names = set((await session.scalars(select(SchemaMigration.name))).all())
+        self.assertEqual(names, set(base._DATA_PATCHES))
 
     async def test_concurrent_init_runs_data_patches_once(self) -> None:
         import asyncio
