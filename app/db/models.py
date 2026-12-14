@@ -63,7 +63,9 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(256), default="")
     is_banned: Mapped[bool] = mapped_column(Boolean, default=False)
     state: Mapped[str] = mapped_column(String(32), default=UserState.MENU.value)
-    # The single "screen" message we keep editing instead of deleting/resending.
+    # Legacy single-cover conversational state: Telegram clients keep it per
+    # cover in user_covers; for Avito clients (no UserCover rows) current_order_id
+    # is the only "order being discussed" pointer (see app/support/actions.py).
     screen_message_id: Mapped[int | None] = mapped_column(BigInteger)
     current_order_id: Mapped[int | None] = mapped_column(BigInteger)
     source: Mapped[str] = mapped_column(String(16), default="telegram")
@@ -116,16 +118,16 @@ class Order(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
-    # Set by the payment webhook; rubles, like ``price``. ``paid_staff_id`` is
+    # Set by the Robokassa webhook; rubles, like ``price``. ``paid_staff_id`` is
     # whoever owned the client's support thread at the moment of payment.
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     paid_amount: Mapped[int | None] = mapped_column(Integer)
     paid_staff_id: Mapped[int | None] = mapped_column(BigInteger)
-    # ТЗ-2 block B: refunds (rubles) and the last /ping reminder.
+    # Refunds (rubles) and the last /ping reminder.
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     refund_amount: Mapped[int | None] = mapped_column(Integer)
     last_ping_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # ТЗ-2 block C: Avito profile the invoice went through (Avito clients only).
+    # Avito profile the invoice went through (Avito clients only).
     avito_profile_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("avito_profiles.id"), nullable=True)
     # Multi-provider payments.
     payment_provider: Mapped[str | None] = mapped_column(String(24), nullable=True)
@@ -198,7 +200,7 @@ class SupportOutbox(Base):
     # Optional explicit delivery cover; when empty the cover is resolved from
     # the order (order.cover_id) or the client's activity (resolve_reply_cover).
     cover_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Explicit Avito chat to answer in (see app/services/outbox.py, ТЗ-2 C.5).
+    # Explicit Avito chat to answer in (see app/services/outbox.py, resolve_avito_chat).
     avito_chat_ref: Mapped[int | None] = mapped_column(_PK, ForeignKey("avito_chats.id"), nullable=True)
     # File sent together with the message (support_attachments.id), if any.
     attachment_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -210,22 +212,31 @@ class SupportOutbox(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class UnbanPayment(Base):
-    """An unban-fine invoice. Kept in a provider-neutral table: every payment
-    provider settles unban payments through it, so the name stays generic.
+class RobokassaSettings(Base):
+    __tablename__ = "robokassa_settings"
 
-    ``provider`` is the payment method the fine was (or will be) paid through;
-    empty until a payment link exists."""
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    shop_id: Mapped[str] = mapped_column(String(64), default="")
+    password1_enc: Mapped[str] = mapped_column(Text, default="")
+    password2_enc: Mapped[str] = mapped_column(Text, default="")
+    hash_algorithm: Mapped[str] = mapped_column(String(16), default="MD5")
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_by: Mapped[int | None] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
-    __tablename__ = "unban_payments"
+
+class RobokassaPayment(Base):
+    __tablename__ = "robokassa_payments"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     amount: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)  # pending review paid rejected
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     # Cover the unban payment was started from (confirmation goes back there).
     cover_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    provider: Mapped[str] = mapped_column(String(24), default="", server_default="")
+    provider: Mapped[str] = mapped_column(String(24), default="robokassa", server_default="robokassa")
     external_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     payment_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     payment_url_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -239,7 +250,7 @@ class PaymentSettings(Base):
     __tablename__ = "payment_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False, default=1)
-    active_provider: Mapped[str] = mapped_column(String(24), default="manual")
+    active_provider: Mapped[str] = mapped_column(String(24), default="robokassa")
     updated_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -257,7 +268,7 @@ class TybeePayLink(Base):
 
     code: Mapped[str] = mapped_column(String(32), primary_key=True)
     order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("orders.id"))
-    unban_payment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("unban_payments.id"))
+    unban_payment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("robokassa_payments.id"))
     attempt: Mapped[int] = mapped_column(Integer, server_default="1")
     url: Mapped[str] = mapped_column(Text)
     amount_kop: Mapped[int] = mapped_column(BigInteger)
@@ -275,7 +286,7 @@ class PaymentReference(Base):
     provider: Mapped[str] = mapped_column(String(24), primary_key=True)
     external_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("orders.id"))
-    unban_payment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("unban_payments.id"))
+    unban_payment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("robokassa_payments.id"))
 
 
 class PaymentProviderConfig(Base):
@@ -550,7 +561,7 @@ class PayoutRequest(Base):
 
 
 class SupportReview(Base):
-    """A client review that earns the support bonus (ТЗ 6.4). Only the top mark pays out.
+    """A client review that earns the support bonus. Only the top mark pays out.
 
     Reviews come from the marketplaces and messengers the client used; ``confirmed``
     is set once the review was verified (screenshot, profile link, Avito rating)."""
@@ -570,7 +581,7 @@ class SupportReview(Base):
 
 
 class PayrollSetting(Base):
-    """Rates of the support payroll (ТЗ 6.2-6.4, 6.6). One row, id = 1.
+    """Rates of the support payroll. One row, id = 1.
 
     Rates are kopecks; ``order_percent_bp`` is a percent in basis points (250 = 2,5 %)."""
 
@@ -595,7 +606,7 @@ class PayrollSetting(Base):
 
 
 class PayrollAccrual(Base):
-    """One posted payroll run for a member and a month (ТЗ 6.6: the period is a calendar month).
+    """One posted payroll run for a member and a month (the period is a calendar month).
 
     ``details`` keeps the calculation snapshot, so the report stays readable after
     rates change. Money is only ever posted to ``finance_operations``; this row is
@@ -717,7 +728,7 @@ class AvitoChat(Base):
 
 
 class Broadcast(Base):
-    """A mass message created on the site and sent by the bot process (ТЗ-2, D.3).
+    """A mass message created on the site and sent by the bot process.
 
     ``cover_ids`` empty = every enabled cover. ``cursor_user_id`` is the last
     processed client, so a restart continues where it stopped."""
@@ -750,15 +761,3 @@ class SupportTemplate(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     updated_by: Mapped[int | None] = mapped_column(BigInteger)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now(), server_default=func.now(), onupdate=func.now())
-
-
-class SchemaMigration(Base):
-    """One-off data migrations from app.db.base._DATA_PATCHES, applied at most once.
-
-    Schema patches (idempotent DDL) are not recorded here and run on every boot;
-    only data fixes that must not repeat are tracked."""
-
-    __tablename__ = "schema_migrations"
-
-    name: Mapped[str] = mapped_column(String(100), primary_key=True)
-    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

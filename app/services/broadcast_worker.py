@@ -1,4 +1,4 @@
-"""Sends broadcasts created on the site (ТЗ-2, D.3). Runs in the bot process.
+"""Sends broadcasts created on the site. Runs in the bot process.
 
 * takes a ``queued`` (or a ``running`` one left by a restart) broadcast with
   ``FOR UPDATE SKIP LOCKED``;

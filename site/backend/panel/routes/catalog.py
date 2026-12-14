@@ -1,4 +1,4 @@
-"""Catalog, Mystery Boxes and statistics (ТЗ-2, D.4). Admin only (``catalog.manage``)."""
+"""Catalog, Mystery Boxes and statistics. Admin only (``catalog.manage``)."""
 from __future__ import annotations
 
 import io

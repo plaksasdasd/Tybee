@@ -158,7 +158,12 @@ async def create_invoice(
         avito_profile_id=avito_profile_id,
     )
     session.add(order)
-    user.current_order_id = order.id
+    if user.source == "avito":
+        # Avito clients have no UserCover rows (they never touch cover bots):
+        # users.current_order_id is the only "order being discussed" pointer,
+        # read by app/avito_webhook.py to link the next client message to the order.
+        # Telegram clients keep that pointer per cover (user_covers, set by outbox).
+        user.current_order_id = order.id
     await session.flush()
     session.add(
         SupportOutbox(

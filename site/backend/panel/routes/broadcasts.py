@@ -1,4 +1,4 @@
-"""Broadcasts (ТЗ-2, D.3). Admin only (``broadcast.send``).
+"""Broadcasts. Admin only (``broadcast.send``).
 
 The site only creates rows; the bot process (``app/services/broadcast_worker.py``)
 sends them. A test message goes to the admin through the login bot."""

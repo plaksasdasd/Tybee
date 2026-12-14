@@ -143,6 +143,7 @@ type Agent = { telegram_id: number; display_name: string; on_shift: boolean; ope
 
 const PAYMENT_PROVIDER_LABELS: Record<string, string> = {
   yookassa: "ЮKassa",
+  robokassa: "Robokassa",
   enot: "Enot.io",
   lava: "Lava",
   tybee_pay: "Tybee Pay",

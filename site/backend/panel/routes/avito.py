@@ -1,4 +1,4 @@
-"""Avito profiles (ТЗ-2, block C.6). Admin only (``avito.manage``).
+"""Avito profiles. Admin only (``avito.manage``).
 
 Secrets never leave this module: ``client_secret`` is stored encrypted and never
 returned; the webhook secret is shown once right after subscribing and only its

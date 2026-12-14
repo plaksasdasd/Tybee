@@ -10,9 +10,10 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     import aiohttp
 
-PROVIDER_NAMES = ("yookassa", "enot", "lava", "tybee_pay", "manual")
+PROVIDER_NAMES = ("robokassa", "yookassa", "enot", "lava", "tybee_pay", "manual")
 
 PROVIDER_LABELS = {
+    "robokassa": "Robokassa",
     "yookassa": "ЮKassa",
     "enot": "Enot.io",
     "lava": "Lava",

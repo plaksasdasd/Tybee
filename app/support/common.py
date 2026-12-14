@@ -12,7 +12,7 @@ FULFILLMENT_STATUSES: tuple[tuple[str, str], ...] = (
     ("received", "✅ Получен"),
 )
 
-# All 16 order statuses in UI order: the 13 original ones, then refunds/cancel (ТЗ-2, B.1).
+# All 16 order statuses in UI order: the 13 delivery ones, then refunds/cancel.
 ORDER_STATUSES: tuple[tuple[str, str], ...] = (
     ("new", "🆕 Новый"),
     ("awaiting_payment", "💸 Ожидает оплаты"),

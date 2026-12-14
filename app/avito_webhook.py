@@ -1,4 +1,4 @@
-"""aiohttp server for Avito webhooks and payment provider callbacks."""
+"""aiohttp server for Avito webhooks and Robokassa payment callbacks."""
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +17,11 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.db.base import session_factory
 from app.db.models import AvitoChat, AvitoProfile
+from app.robokassa_webhook import (
+    handle_robokassa_fail,
+    handle_robokassa_result,
+    handle_robokassa_success,
+)
 from app.services.payments.webhooks import (
     handle_payment_fail,
     handle_payment_success,
@@ -313,6 +318,10 @@ def create_web_application() -> web.Application:
     # Profiles are added from the site at any time, so the route always exists;
     # an unknown or disabled profile secret answers 404.
     app.router.add_post(WEBHOOK_ROUTE, handle_webhook)
+    app.router.add_get("/robokassa/result", handle_robokassa_result)
+    app.router.add_post("/robokassa/result", handle_robokassa_result)
+    app.router.add_get("/robokassa/success", handle_robokassa_success)
+    app.router.add_get("/robokassa/fail", handle_robokassa_fail)
     app.router.add_get("/payments/{provider}/webhook", handle_provider_webhook)
     app.router.add_post("/payments/{provider}/webhook", handle_provider_webhook)
     app.router.add_get("/payments/success", handle_payment_success)

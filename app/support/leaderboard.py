@@ -1,7 +1,7 @@
 """Support leaderboard: what each agent did today, this week and this month.
 
 Read-only numbers for the whole team. They come from the same sources as the payroll
-(ТЗ 6.2-6.4), so nobody has to argue about the same facts twice:
+(message pay, new-client pay, order premium, review bonus), so nobody has to argue about the same facts twice:
 
 * an outgoing message the agent wrote,
 * a new client the agent answered first,
@@ -51,21 +51,6 @@ async def _closed(session: AsyncSession, ids: list[int], lo: datetime, hi: datet
     return Counter({int(staff_id): int(count or 0) for staff_id, count in rows})
 
 
-async def _first_replies(
-    session: AsyncSession, ids: list[int], lo: datetime, hi: datetime
-) -> tuple[Counter[int], dict[int, float | None]]:
-    """Threads answered first by the agent inside the period, and the median first answer."""
-    return await metrics.first_replies(session, ids, lo, hi)
-
-
-async def _orders(session: AsyncSession, ids: list[int], lo: datetime, hi: datetime) -> dict[int, tuple[int, int]]:
-    return await metrics.paid_orders(session, ids, lo, hi)
-
-
-async def _reviews(session: AsyncSession, ids: list[int], lo: datetime, hi: datetime) -> Counter[int]:
-    return await metrics.top_reviews(session, ids, lo, hi)
-
-
 async def _worked(
     session: AsyncSession, ids: list[int], lo: datetime, hi: datetime
 ) -> Counter[int]:
@@ -106,9 +91,9 @@ async def build(
 
     messages = await _messages(session, ids, lo, hi)
     closed = await _closed(session, ids, lo, hi)
-    new_clients, answer_sec = await _first_replies(session, ids, lo, hi)
-    orders = await _orders(session, ids, lo, hi)
-    reviews = await _reviews(session, ids, lo, hi)
+    new_clients, answer_sec = await metrics.first_replies(session, ids, lo, hi)
+    orders = await metrics.paid_orders(session, ids, lo, hi)
+    reviews = await metrics.top_reviews(session, ids, lo, hi)
     worked = await _worked(session, ids, lo, hi)
 
     rows = []

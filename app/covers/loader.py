@@ -16,6 +16,7 @@ remembered (see :func:`pop_runtime_errors`) so the supervisor can store it in
 """
 from __future__ import annotations
 
+import html
 import logging
 import os
 import re
@@ -79,8 +80,6 @@ def _placeholders(template: str) -> set[str]:
 
 
 def _visible_length(text: str) -> int:
-    import html
-
     return len(html.unescape(_TAG_RE.sub("", text)))
 
 

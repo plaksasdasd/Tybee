@@ -1,4 +1,4 @@
-"""Support payroll: monthly calculation, posting and review registry (ТЗ 6.1-6.6)."""
+"""Support payroll: monthly calculation, posting and review registry."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query

@@ -64,7 +64,7 @@ async def run() -> None:
     await reset_admin_states()
     if init_default_cover():
         logger.info("Created %s/default from the bundled template", get_settings().covers_root)
-    # New template keys (e.g. statuses added in ТЗ-2) must exist before the validator sees the covers.
+    # New template keys (e.g. statuses added by a feature release) must exist before the validator sees the covers.
     async with session_factory() as session:
         await upgrade_all_covers(session)
     secure_storage()

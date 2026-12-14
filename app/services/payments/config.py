@@ -7,7 +7,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import PaymentProviderConfig, PaymentSettings
+from app.db.models import PaymentProviderConfig, PaymentSettings, RobokassaSettings
 from app.services.payments.base import (
     PROVIDER_NAMES,
     PaymentConfigError,
@@ -32,7 +32,7 @@ async def get_active_provider_name(session: AsyncSession) -> str:
 
 
 async def load_provider_config(session: AsyncSession, provider: str) -> ProviderRuntimeConfig:
-    """Load provider runtime configuration."""
+    """Load provider runtime configuration, falling back to legacy RobokassaSettings if needed."""
     if provider not in PROVIDER_NAMES:
         raise PaymentConfigError(f"Unknown payment provider: {provider}")
 
@@ -58,6 +58,39 @@ async def load_provider_config(session: AsyncSession, provider: str) -> Provider
             secrets=secrets,
             updated_at=row.updated_at,
         )
+
+    # Backward compatibility for tests and DBs that haven't run migrate_payment_settings().
+    if provider == "robokassa":
+        legacy = await session.get(RobokassaSettings, 1)
+        if legacy is not None:
+            public = {
+                "shop_id": legacy.shop_id.strip(),
+                "hash_algorithm": legacy.hash_algorithm.strip(),
+                "is_test": bool(legacy.is_test),
+            }
+            secrets = {}
+            decrypt_ok = True
+            if legacy.password1_enc or legacy.password2_enc:
+                try:
+                    p1 = decrypt_secret(legacy.password1_enc) if legacy.password1_enc else ""
+                    p2 = decrypt_secret(legacy.password2_enc) if legacy.password2_enc else ""
+                    secrets = {"password1": p1, "password2": p2}
+                except SecretBoxError as exc:
+                    logger.warning("Could not decrypt legacy Robokassa settings: %s", exc)
+                    decrypt_ok = False
+            enabled = bool(
+                decrypt_ok
+                and public["shop_id"]
+                and secrets.get("password1")
+                and secrets.get("password2")
+            )
+            return ProviderRuntimeConfig(
+                provider="robokassa",
+                enabled=enabled,
+                public=public,
+                secrets=secrets,
+                updated_at=legacy.updated_at,
+            )
 
     return ProviderRuntimeConfig(
         provider=provider,
@@ -119,6 +152,13 @@ async def save_provider_config(
             parsed = None
         if isinstance(parsed, dict):
             existing_secrets = {str(k): str(v) for k, v in parsed.items() if v is not None}
+    elif needs_existing and provider == "robokassa":
+        legacy = await session.get(RobokassaSettings, 1)
+        if legacy is not None:
+            if legacy.password1_enc:
+                existing_secrets["password1"] = decrypt_secret(legacy.password1_enc)
+            if legacy.password2_enc:
+                existing_secrets["password2"] = decrypt_secret(legacy.password2_enc)
 
     merged_secrets = {
         field: incoming_secrets[field] or existing_secrets.get(field, "")
@@ -141,6 +181,21 @@ async def save_provider_config(
     row.enabled = adapter.is_configured(clean_public, merged_secrets)
     row.updated_by = actor_id
     row.updated_at = now
+
+    if provider == "robokassa":
+        rk = await session.get(RobokassaSettings, 1, with_for_update=True)
+        if rk is None:
+            rk = RobokassaSettings(id=1)
+            session.add(rk)
+        p1 = merged_secrets.get("password1", "")
+        p2 = merged_secrets.get("password2", "")
+        rk.shop_id = str(clean_public.get("shop_id", ""))
+        rk.hash_algorithm = str(clean_public.get("hash_algorithm", "MD5"))
+        rk.is_test = bool(clean_public.get("is_test", False))
+        rk.password1_enc = encrypt_secret(p1) if p1 else ""
+        rk.password2_enc = encrypt_secret(p2) if p2 else ""
+        rk.updated_by = actor_id
+        rk.updated_at = now
 
     await session.flush()
     return row

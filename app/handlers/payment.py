@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import repositories as repo
 from app.covers.loader import cover_text
-from app.db.models import Cover, Order, OrderStatus, UnbanPayment, SupportAttachment, User, UserCover
+from app.db.models import Cover, Order, OrderStatus, RobokassaPayment, SupportAttachment, User, UserCover
 from app.keyboards import inline
 from app.services.client_media import collect_telegram_media
 from app.services.payments.base import PaymentProviderError
@@ -51,7 +51,7 @@ async def proceed(
 
 
 async def answer_tybee_status(
-    call: CallbackQuery, session: AsyncSession, target: Order | UnbanPayment,
+    call: CallbackQuery, session: AsyncSession, target: Order | RobokassaPayment,
 ) -> None:
     try:
         status = await check_tybee_payment(session, target)

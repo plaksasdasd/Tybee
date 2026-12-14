@@ -54,7 +54,7 @@ async def _default_poll(dp: Dispatcher, bot: Bot) -> None:
 
 
 async def set_commands(bot: Bot, cover_id: int) -> None:
-    """Command menu: /start only (administration lives on the site since ТЗ-2)."""
+    """Command menu: /start only (administration lives on the site since the panel replaced the bot-admin commands)."""
     start_description = loader.cover_text(cover_id, "CMD_START_DESCRIPTION")
     await bot.set_my_commands([BotCommand(command="start", description=start_description)])
 

@@ -11,7 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.base import session_factory
-from app.db.models import Order, OrderStatus, UnbanPayment, TybeePayLink, User
+from app.db.models import Order, OrderStatus, RobokassaPayment, TybeePayLink, User
 from app.services.payments.base import PaymentInstruction, PaymentProviderError, ProviderRuntimeConfig
 from app.services.payments.config import load_provider_config
 from app.services.payments.providers import tybee_pay_provider
@@ -26,20 +26,20 @@ _WORKERS = 5
 _BATCH_SIZE = 20
 
 
-async def _lock_target(session: AsyncSession, target: Order | UnbanPayment) -> Order | UnbanPayment | None:
-    if isinstance(target, UnbanPayment):
+async def _lock_target(session: AsyncSession, target: Order | RobokassaPayment) -> Order | RobokassaPayment | None:
+    if isinstance(target, RobokassaPayment):
         # Unban invoice creation locks the user before looking for the pending fine.
         await session.get(User, target.user_id, with_for_update=True, populate_existing=True)
     return await session.get(type(target), target.id, with_for_update=True, populate_existing=True)
 
 
-def _is_payable(target: Order | UnbanPayment) -> bool:
+def _is_payable(target: Order | RobokassaPayment) -> bool:
     if isinstance(target, Order):
         return target.status in (OrderStatus.AWAITING_PAYMENT.value, OrderStatus.PAYMENT_REVIEW.value)
     return target.status in ("pending", "review")
 
 
-async def _lock_link_target(session: AsyncSession, link: TybeePayLink) -> Order | UnbanPayment:
+async def _lock_link_target(session: AsyncSession, link: TybeePayLink) -> Order | RobokassaPayment:
     target = await _get_link_target(session, link)
     target = await _lock_target(session, target)
     if target is None:
@@ -48,17 +48,17 @@ async def _lock_link_target(session: AsyncSession, link: TybeePayLink) -> Order 
     return target
 
 
-async def _get_link_target(session: AsyncSession, link: TybeePayLink) -> Order | UnbanPayment:
+async def _get_link_target(session: AsyncSession, link: TybeePayLink) -> Order | RobokassaPayment:
     if link.order_id is not None:
         target = await session.get(Order, link.order_id)
     else:
-        target = await session.get(UnbanPayment, link.unban_payment_id)
+        target = await session.get(RobokassaPayment, link.unban_payment_id)
     if target is None:
         raise PaymentProviderError("Tybee Pay: платёжный счёт не найден")
     return target
 
 
-async def _latest_link(session: AsyncSession, target: Order | UnbanPayment) -> TybeePayLink | None:
+async def _latest_link(session: AsyncSession, target: Order | RobokassaPayment) -> TybeePayLink | None:
     target_column = TybeePayLink.order_id if isinstance(target, Order) else TybeePayLink.unban_payment_id
     return await session.scalar(
         select(TybeePayLink).where(target_column == target.id).order_by(TybeePayLink.attempt.desc()).limit(1)
@@ -66,7 +66,7 @@ async def _latest_link(session: AsyncSession, target: Order | UnbanPayment) -> T
 
 
 async def _settle(
-    session: AsyncSession, link: TybeePayLink, target: Order | UnbanPayment, amount: Decimal,
+    session: AsyncSession, link: TybeePayLink, target: Order | RobokassaPayment, amount: Decimal,
 ) -> bool:
     if amount * 100 != link.amount_kop:
         return False
@@ -85,11 +85,11 @@ async def _settle(
 
 
 async def prepare_tybee_pay(
-    session: AsyncSession, target: Order | UnbanPayment, config: ProviderRuntimeConfig,
+    session: AsyncSession, target: Order | RobokassaPayment, config: ProviderRuntimeConfig,
     http_session: aiohttp.ClientSession | None = None,
 ) -> PaymentInstruction | None:
     """Prepare the link for an order already locked by the gateway or a pending fine."""
-    if isinstance(target, UnbanPayment):
+    if isinstance(target, RobokassaPayment):
         target = await _lock_target(session, target)
     if target is None or not _is_payable(target):
         return None
@@ -151,7 +151,7 @@ async def settle_tybee_webhook(
     if recovered is None:
         return None
     kind, target_id, attempt = recovered
-    model = Order if kind == "order" else UnbanPayment
+    model = Order if kind == "order" else RobokassaPayment
     target = await session.get(model, target_id)
     if target is not None:
         target = await _lock_target(session, target)
@@ -213,7 +213,7 @@ async def _apply_remote_status(session: AsyncSession, link: TybeePayLink, remote
             if isinstance(target, Order):
                 target.payment_provider = target.external_payment_id = None
             else:
-                target.provider, target.external_id = "", None
+                target.provider, target.external_id = "robokassa", None
     interval = _POLL_INTERVAL if _is_payable(target) else timedelta(0)
     link.check_failures = 0
     link.next_check_at = datetime.now(timezone.utc) + interval
@@ -221,7 +221,7 @@ async def _apply_remote_status(session: AsyncSession, link: TybeePayLink, remote
 
 
 async def check_tybee_payment(
-    session: AsyncSession, target: Order | UnbanPayment,
+    session: AsyncSession, target: Order | RobokassaPayment,
     http_session: aiohttp.ClientSession | None = None,
 ) -> str:
     link = await _latest_link(session, target)

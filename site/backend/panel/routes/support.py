@@ -640,7 +640,8 @@ async def get_messages(
     outboxes = {}
     if outbox_ids:
         outboxes = {o.id: o for o in await session.scalars(select(SupportOutbox).where(SupportOutbox.id.in_(outbox_ids)))}
-    names = dict((await session.execute(select(Staff.telegram_id, Staff.display_name).where(Staff.telegram_id.in_({m.staff_id for m in rows if m.staff_id})))).all()) if any(m.staff_id for m in rows) else {}
+    staff_ids = {m.staff_id for m in rows if m.staff_id}
+    names = dict((await session.execute(select(Staff.telegram_id, Staff.display_name).where(Staff.telegram_id.in_(staff_ids)))).all()) if staff_ids else {}
     inbox_ids = [m.inbox_id for m in rows if m.inbox_id]
     chat_of: dict[int, int] = {}
     if inbox_ids:

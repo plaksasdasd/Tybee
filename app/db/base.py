@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -23,24 +24,10 @@ engine = create_async_engine(
 )
 session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-# Lightweight, idempotent schema upgrades for databases created before these
+# Lightweight, idempotent column additions for databases created before these
 # columns existed (the project ships no migration tool; create_all only adds
-# whole tables, never new columns). DDL must stay additive/repeatable and runs
-# on every boot; one-off data fixes belong to _DATA_PATCHES and run at most once.
-_SCHEMA_PATCHES = (
-    # The unban-invoice store outlived its "robokassa_" name and now serves every
-    # provider. On databases that still have the old table, drop the empty shell
-    # create_all just made for the renamed model and swap names; fresh or
-    # already-migrated databases skip this.
-    "DO $$\n"
-    "BEGIN\n"
-    "  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'robokassa_payments') THEN\n"
-    "    DROP TABLE IF EXISTS unban_payments;\n"
-    "    ALTER TABLE unban_payments RENAME TO unban_payments;\n"
-    "    ALTER TABLE unban_payments ALTER COLUMN provider SET DEFAULT '';\n"
-    "    DROP INDEX IF EXISTS ix_robokassa_payments_external_id;\n"
-    "  END IF;\n"
-    "END $$",
+# whole tables, never new columns).
+_COLUMN_PATCHES = (
     "ALTER TABLE orders ALTER COLUMN id TYPE BIGINT",
     "ALTER TABLE orders ALTER COLUMN id DROP DEFAULT",
     "ALTER TABLE users ALTER COLUMN current_order_id TYPE BIGINT",
@@ -50,13 +37,16 @@ _SCHEMA_PATCHES = (
     "ALTER TABLE users DROP COLUMN IF EXISTS is_admin",
     "ALTER TABLE products ADD COLUMN IF NOT EXISTS description TEXT",
     "CREATE INDEX IF NOT EXISTS ix_users_username_lower ON users (lower(username))",
+    # An older bug stored empty file_ids — they make Telegram reject sends
+    # with MEDIA_EMPTY; wipe them so banners re-upload from disk.
+    "DELETE FROM media_cache WHERE file_id = ''",
     # Multi-cover support (tables themselves come from create_all).
     "ALTER TABLE covers ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS cover_id INTEGER REFERENCES covers(id)",
     "CREATE INDEX IF NOT EXISTS ix_orders_cover_id ON orders (cover_id)",
     "ALTER TABLE support_outbox ADD COLUMN IF NOT EXISTS cover_id INTEGER",
     "ALTER TABLE support_inbox ADD COLUMN IF NOT EXISTS cover_id INTEGER",
-    "ALTER TABLE unban_payments ADD COLUMN IF NOT EXISTS cover_id INTEGER",
+    "ALTER TABLE robokassa_payments ADD COLUMN IF NOT EXISTS cover_id INTEGER",
     "ALTER TABLE staff ADD COLUMN IF NOT EXISTS position VARCHAR(128)",
     "ALTER TABLE staff ADD COLUMN IF NOT EXISTS created_by BIGINT",
     "ALTER TABLE staff ADD COLUMN IF NOT EXISTS on_shift BOOLEAN NOT NULL DEFAULT FALSE",
@@ -72,19 +62,23 @@ _SCHEMA_PATCHES = (
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_amount INTEGER",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_staff_id BIGINT",
     "CREATE INDEX IF NOT EXISTS ix_orders_paid_at ON orders (paid_at)",
-    # ТЗ-2 block A: support attachments (the table comes from create_all).
+    # One-off, approximate backfill for orders paid before paid_at existed (idempotent).
+    "UPDATE orders SET paid_at = updated_at, paid_amount = price "
+    "WHERE paid_at IS NULL AND status IN ('approved','accepted','bought','shipping_to_ru',"
+    "'customs','shipping_in_ru','awaiting_pickup','received')",
+    # Support attachments (the table itself comes from create_all).
     "ALTER TABLE support_outbox ADD COLUMN IF NOT EXISTS attachment_id BIGINT",
     "ALTER TABLE support_attachments ADD COLUMN IF NOT EXISTS ephemeral BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE support_attachments ADD COLUMN IF NOT EXISTS remote_provider VARCHAR(24)",
     "ALTER TABLE support_attachments ADD COLUMN IF NOT EXISTS remote_id TEXT",
     "ALTER TABLE support_attachments ADD COLUMN IF NOT EXISTS remote_cover_id INTEGER",
     "ALTER TABLE support_attachments ADD COLUMN IF NOT EXISTS remote_profile_id INTEGER",
-    # ТЗ-2 block B: refunds and /ping.
+    # Refunds and the order /ping reminder.
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_amount INTEGER",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS last_ping_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_orders_refunded_at ON orders (refunded_at)",
-    # ТЗ-2 block C: Avito profiles (avito_profiles / avito_chats come from create_all).
+    # Avito profiles (avito_profiles / avito_chats come from create_all).
     "ALTER TABLE support_inbox ADD COLUMN IF NOT EXISTS avito_chat_ref BIGINT REFERENCES avito_chats(id)",
     "ALTER TABLE support_outbox ADD COLUMN IF NOT EXISTS avito_chat_ref BIGINT REFERENCES avito_chats(id)",
     "ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS last_avito_chat_ref BIGINT REFERENCES avito_chats(id)",
@@ -103,13 +97,20 @@ _SCHEMA_PATCHES = (
     "ALTER TABLE support_outbox ADD COLUMN IF NOT EXISTS delivery_uncertain BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE support_outbox ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_support_waiting ON support_threads(needs_reply, waiting_since, id)",
+    # Recover open unanswered work once; read_through_id marks migrated records.
+    "UPDATE support_threads SET needs_reply = TRUE, waiting_since = COALESCE(last_client_message_at, created_at) WHERE read_through_id IS NULL AND status = 'open' AND (unread > 0 OR EXISTS (SELECT 1 FROM support_thread_messages c WHERE c.thread_id = support_threads.id AND c.direction = 'client' AND NOT EXISTS (SELECT 1 FROM support_thread_messages r JOIN support_outbox o ON o.id = r.outbox_id WHERE r.thread_id = c.thread_id AND r.direction = 'staff' AND r.id > c.id AND o.processed_at IS NOT NULL AND o.last_error IS NULL)))",
+    "UPDATE support_threads SET read_through_id = 0 WHERE read_through_id IS NULL",
     # Shift presence (staff_shifts comes from create_all).
     "ALTER TABLE staff ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ",
     "ALTER TABLE staff ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ",
+    # Close older duplicate open shifts before enforcing the one-open-shift invariant.
+    "UPDATE staff_shifts SET ended_at = CURRENT_TIMESTAMP, end_reason = 'deactivated' "
+    "WHERE ended_at IS NULL AND id NOT IN (SELECT MAX(id) FROM staff_shifts WHERE ended_at IS NULL GROUP BY staff_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_staff_open_shift ON staff_shifts(staff_id) WHERE ended_at IS NULL",
     "ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS tag VARCHAR(24)",
     "ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS transfer_requested_by BIGINT",
     "ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS transfer_requested_at TIMESTAMPTZ",
+    "UPDATE support_thread_messages SET direction = 'system' WHERE kind IN ('payment_success', 'payment_after_cancel') AND direction = 'client'",
     # Multi-provider payments.
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_provider VARCHAR(24)",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS external_payment_id VARCHAR(128)",
@@ -118,13 +119,13 @@ _SCHEMA_PATCHES = (
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_approved_by BIGINT",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_proof_attachment_id BIGINT",
     "CREATE INDEX IF NOT EXISTS ix_orders_external_payment_id ON orders (external_payment_id)",
-    "ALTER TABLE unban_payments ADD COLUMN IF NOT EXISTS provider VARCHAR(24) NOT NULL DEFAULT ''",
-    "ALTER TABLE unban_payments ADD COLUMN IF NOT EXISTS external_id VARCHAR(128)",
-    "ALTER TABLE unban_payments ADD COLUMN IF NOT EXISTS payment_url TEXT",
-    "ALTER TABLE unban_payments ADD COLUMN IF NOT EXISTS payment_url_created_at TIMESTAMPTZ",
-    "ALTER TABLE unban_payments ADD COLUMN IF NOT EXISTS approved_by BIGINT",
-    "ALTER TABLE unban_payments ADD COLUMN IF NOT EXISTS proof_attachment_id BIGINT",
-    "CREATE INDEX IF NOT EXISTS ix_unban_payments_external_id ON unban_payments (external_id)",
+    "ALTER TABLE robokassa_payments ADD COLUMN IF NOT EXISTS provider VARCHAR(24) NOT NULL DEFAULT 'robokassa'",
+    "ALTER TABLE robokassa_payments ADD COLUMN IF NOT EXISTS external_id VARCHAR(128)",
+    "ALTER TABLE robokassa_payments ADD COLUMN IF NOT EXISTS payment_url TEXT",
+    "ALTER TABLE robokassa_payments ADD COLUMN IF NOT EXISTS payment_url_created_at TIMESTAMPTZ",
+    "ALTER TABLE robokassa_payments ADD COLUMN IF NOT EXISTS approved_by BIGINT",
+    "ALTER TABLE robokassa_payments ADD COLUMN IF NOT EXISTS proof_attachment_id BIGINT",
+    "CREATE INDEX IF NOT EXISTS ix_robokassa_payments_external_id ON robokassa_payments (external_id)",
     "ALTER TABLE tybee_pay_links ADD COLUMN IF NOT EXISTS attempt INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE tybee_pay_links ADD COLUMN IF NOT EXISTS check_failures INTEGER NOT NULL DEFAULT 0",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_tybee_pay_order_attempt ON tybee_pay_links (order_id, attempt)",
@@ -133,89 +134,7 @@ _SCHEMA_PATCHES = (
     "ALTER TABLE tybee_pay_links DROP CONSTRAINT IF EXISTS tybee_pay_links_unban_payment_id_key",
 )
 
-# One-off data fixes, each applied at most once and recorded in schema_migrations.
-# Keep statements idempotent anyway: existing databases re-run them once on the
-# first boot after this mechanism ships.
-_DATA_PATCHES: dict[str, tuple[str, ...]] = {
-    # An older bug stored empty file_ids — they make Telegram reject sends
-    # with MEDIA_EMPTY; wipe them so banners re-upload from disk.
-    "media_cache_empty_file_id": (
-        "DELETE FROM media_cache WHERE file_id = ''",
-    ),
-    # Approximate backfill for orders paid before paid_at existed.
-    "orders_paid_at_backfill": (
-        "UPDATE orders SET paid_at = updated_at, paid_amount = price "
-        "WHERE paid_at IS NULL AND status IN ('approved','accepted','bought','shipping_to_ru',"
-        "'customs','shipping_in_ru','awaiting_pickup','received')",
-    ),
-    # Recover open unanswered work once; read_through_id marks migrated records.
-    "threads_needs_reply_recovery": (
-        "UPDATE support_threads SET needs_reply = TRUE, waiting_since = COALESCE(last_client_message_at, created_at) WHERE read_through_id IS NULL AND status = 'open' AND (unread > 0 OR EXISTS (SELECT 1 FROM support_thread_messages c WHERE c.thread_id = support_threads.id AND c.direction = 'client' AND NOT EXISTS (SELECT 1 FROM support_thread_messages r JOIN support_outbox o ON o.id = r.outbox_id WHERE r.thread_id = c.thread_id AND r.direction = 'staff' AND r.id > c.id AND o.processed_at IS NOT NULL AND o.last_error IS NULL)))",
-        "UPDATE support_threads SET read_through_id = 0 WHERE read_through_id IS NULL",
-    ),
-    # Close older duplicate open shifts before enforcing the one-open-shift invariant.
-    "staff_shifts_dedup": (
-        "UPDATE staff_shifts SET ended_at = CURRENT_TIMESTAMP, end_reason = 'deactivated' "
-        "WHERE ended_at IS NULL AND id NOT IN (SELECT MAX(id) FROM staff_shifts WHERE ended_at IS NULL GROUP BY staff_id)",
-    ),
-    "payment_messages_direction": (
-        "UPDATE support_thread_messages SET direction = 'system' WHERE kind IN ('payment_success', 'payment_after_cancel') AND direction = 'client'",
-    ),
-    # The Robokassa provider was removed entirely: its settings table goes away
-    # and historical records move to the manual payment method (they stay
-    # readable in the panel; nothing new depends on them).
-    "drop_robokassa_settings": (
-        "DROP TABLE IF EXISTS robokassa_settings",
-    ),
-    "remap_robokassa_providers": (
-        "UPDATE unban_payments SET provider = 'manual' WHERE provider = 'robokassa'",
-        "UPDATE orders SET payment_provider = 'manual' WHERE payment_provider = 'robokassa'",
-        "UPDATE payment_references SET provider = 'manual' "
-        "WHERE provider = 'robokassa' "
-        "AND external_id NOT IN (SELECT external_id FROM payment_references WHERE provider = 'manual')",
-    ),
-}
-
 AVITO_ID_BASE = 10 ** 12
-
-
-_RETRYABLE_CONNECT_ERRORS = (
-    OperationalError,
-    OSError,
-    ConnectionError,
-    asyncio.TimeoutError,
-)
-
-
-async def _execute_schema_patches(conn) -> None:
-    for index, statement in enumerate(_SCHEMA_PATCHES):
-        try:
-            await conn.execute(text(statement))
-        except SQLAlchemyError as exc:
-            raise RuntimeError(
-                f"Schema patch #{index} failed: {statement[:120]}"
-            ) from exc
-
-
-async def _apply_data_patches(conn) -> None:
-    from sqlalchemy import insert, select
-
-    from app.db.models import SchemaMigration
-
-    applied = set(
-        (await conn.execute(select(SchemaMigration.name))).scalars().all()
-    )
-    for name, statements in _DATA_PATCHES.items():
-        if name in applied:
-            continue
-        try:
-            for sql in statements:
-                await conn.execute(text(sql))
-            await conn.execute(insert(SchemaMigration).values(name=name))
-        except SQLAlchemyError as exc:
-            raise RuntimeError(
-                f"Data migration '{name}' failed: {statements[0][:120]}"
-            ) from exc
 
 
 async def init_models() -> None:
@@ -227,16 +146,15 @@ async def init_models() -> None:
             async with engine.begin() as conn:
                 await conn.execute(text("SELECT pg_advisory_xact_lock(1511244814)"))
                 await conn.run_sync(Base.metadata.create_all)
-                await _execute_schema_patches(conn)
-                await _apply_data_patches(conn)
+                for statement in _COLUMN_PATCHES:
+                    await conn.execute(text(statement))
             await migrate_to_covers()
             await migrate_payment_settings()
             return
-        except _RETRYABLE_CONNECT_ERRORS:
-            if attempt == 9:
-                raise
+        except Exception:
             logger.warning("DB not ready (attempt %d/10), retrying in 2s...", attempt + 1)
             await asyncio.sleep(2)
+    raise RuntimeError("Could not connect to database after 10 attempts")
 
 
 async def migrate_to_covers(factory=None) -> None:
@@ -325,15 +243,68 @@ async def migrate_to_covers(factory=None) -> None:
 
 
 async def migrate_payment_settings(factory=None) -> None:
-    """Idempotent: make sure the single payment-settings row exists."""
-    from app.db.models import PaymentSettings
+    """Idempotent migration of legacy RobokassaSettings into multi-provider payment tables."""
+    from app.db.models import PaymentProviderConfig, PaymentSettings, RobokassaSettings
+    from app.services import secret_box
 
     factory = factory or session_factory
     async with factory() as session:
-        if await session.get(PaymentSettings, 1) is not None:
-            return
-        session.add(PaymentSettings(id=1, active_provider="manual"))
-        try:
-            await session.commit()
-        except IntegrityError:
-            await session.rollback()
+        changed = False
+        if await session.get(PaymentSettings, 1) is None:
+            session.add(PaymentSettings(id=1, active_provider="robokassa"))
+            changed = True
+
+        row = await session.get(RobokassaSettings, 1)
+        existing_rk = await session.get(PaymentProviderConfig, "robokassa")
+        needs_rk_migration = row is not None and (
+            existing_rk is None
+            or (not existing_rk.secrets_enc and bool(row.password1_enc or row.password2_enc))
+        )
+        if needs_rk_migration:
+            has_legacy_secrets = bool(row.password1_enc or row.password2_enc)
+            if has_legacy_secrets and not secret_box.key_configured():
+                logger.warning(
+                    "WEB_SESSION_SECRET is not configured; deferring Robokassa payment migration"
+                )
+            else:
+                public_config = {
+                    "shop_id": row.shop_id,
+                    "hash_algorithm": row.hash_algorithm,
+                    "is_test": bool(row.is_test),
+                }
+                secrets_enc = ""
+                enabled = False
+                if has_legacy_secrets:
+                    try:
+                        p1 = secret_box.decrypt_secret(row.password1_enc) if row.password1_enc else ""
+                        p2 = secret_box.decrypt_secret(row.password2_enc) if row.password2_enc else ""
+                        secrets_enc = secret_box.encrypt_secret(
+                            json.dumps({"password1": p1, "password2": p2})
+                        )
+                        enabled = bool(row.shop_id.strip() and p1 and p2)
+                    except secret_box.SecretBoxError as exc:
+                        logger.warning("Could not migrate Robokassa secrets: %s", exc)
+                        secrets_enc = ""
+                        enabled = False
+                if existing_rk is None:
+                    session.add(
+                        PaymentProviderConfig(
+                            provider="robokassa",
+                            enabled=enabled,
+                            public_config=public_config,
+                            secrets_enc=secrets_enc,
+                            updated_by=row.updated_by,
+                        )
+                    )
+                else:
+                    existing_rk.enabled = enabled
+                    existing_rk.public_config = public_config
+                    existing_rk.secrets_enc = secrets_enc
+                    existing_rk.updated_by = row.updated_by
+                changed = True
+
+        if changed:
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()

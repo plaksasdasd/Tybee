@@ -1,4 +1,4 @@
-"""Support payroll (ТЗ 6.1-6.6).
+"""Support payroll.
 
 Three parts of the reward: the fixed salary, the dialogue pay and the successful-order
 premium, plus one-off review bonuses. The period is a calendar month (Moscow time).

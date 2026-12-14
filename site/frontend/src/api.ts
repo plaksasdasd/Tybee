@@ -139,7 +139,7 @@ export const PAYOUT_STATUS: Record<string, { label: string; cls: string }> = {
 
 export const AUDIT_GROUPS: Record<string, string> = {
   auth: "Вход", staff: "Сотрудники", support: "Поддержка", finance: "Финансы", catalog: "Каталог",
-  cover: "Боты-обложки", avito: "Авито", payments: "Платежи", broadcast: "Рассылки",
+  cover: "Боты-обложки", avito: "Авито", robokassa: "Robokassa", payments: "Платежи", broadcast: "Рассылки",
   login_bot: "Бот входа", logistics: "Логистика",
 };
 export const AUDIT_ACTIONS: Record<string, string> = {
@@ -215,6 +215,7 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   "avito.profile.check": "Проверка ключей Авито",
   "avito.profile.subscribe": "Подписка на уведомления Авито",
   "avito.settings.update": "Изменён адрес webhook Авито",
+  "robokassa.update": "Изменены настройки Robokassa",
   "payments.active": "Смена активной платёжной системы",
   "payments.provider.update": "Обновление настроек платёжной системы",
   "payments.manual.approve": "Подтверждение ручной оплаты заказа",
@@ -246,6 +247,7 @@ export const PERM_LABELS: Record<string, string> = {
   "orders.operations.view": "Просмотр операций по заказам",
   "refunds.manage": "Возвраты",
   "recovery.import": "Импорт старой истории",
+  "robokassa.manage": "Настройки Robokassa",
   "payments.manage": "Настройка платёжных систем",
   "payments.approve": "Проверка и подтверждение оплат",
   "staff.manage": "Управление сотрудниками",

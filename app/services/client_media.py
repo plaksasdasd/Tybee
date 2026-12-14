@@ -1,4 +1,4 @@
-"""Files a Telegram client sends into the support dialog (ТЗ-2, block A.2)."""
+"""Files a Telegram client sends into the support dialog."""
 from __future__ import annotations
 
 from aiogram import Bot

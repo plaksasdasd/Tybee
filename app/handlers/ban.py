@@ -11,13 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import repositories as repo
 from app.covers.loader import cover_text, cover_unban_fine
-from app.db.models import Cover, UnbanPayment, SupportAttachment, User, UserCover
+from app.db.models import Cover, RobokassaPayment, SupportAttachment, User, UserCover
 from app.handlers.payment import answer_tybee_status, is_valid_receipt_message
 from app.keyboards import inline
 from app.services.client_media import collect_telegram_media
 from app.services.payments.config import get_active_provider_name, load_provider_config
 from app.services.payments.gateway import prepare_unban_payment
-from app.services.payments.invoices import create_unban_payment
+from app.services.robokassa import create_unban_payment
 from app.services.support_transport import queue_support_message
 from app.states import UserState
 from app.support.attachments import discard
@@ -34,8 +34,8 @@ async def request_unban_payment(
         await call.answer(cover_text(cid, "ANSWER_BAN_LIFTED"), show_alert=True)
         return
     under_review = await session.scalar(
-        select(UnbanPayment.id)
-        .where(UnbanPayment.user_id == user.id, UnbanPayment.status == "review")
+        select(RobokassaPayment.id)
+        .where(RobokassaPayment.user_id == user.id, RobokassaPayment.status == "review")
         .limit(1)
     )
     if under_review is not None:
@@ -94,7 +94,7 @@ async def request_unban_payment(
 
 @router.callback_query(F.data.regexp(r"^unban:tybee_check:[0-9]{1,18}$"))
 async def tybee_unban_status(call: CallbackQuery, session: AsyncSession, user: User) -> None:
-    payment = await session.get(UnbanPayment, int(call.data.rsplit(":", 1)[1]))
+    payment = await session.get(RobokassaPayment, int(call.data.rsplit(":", 1)[1]))
     if payment is None or payment.user_id != user.id:
         await call.answer("Ссылка на оплату не найдена.", show_alert=True)
         return
@@ -122,7 +122,7 @@ async def manual_unban_sent(
         return
 
     payment = await session.scalar(
-        select(UnbanPayment).where(UnbanPayment.id == payment_id).with_for_update()
+        select(RobokassaPayment).where(RobokassaPayment.id == payment_id).with_for_update()
     )
     if payment is None or payment.user_id != user.id:
         await call.answer("Платёж не найден.", show_alert=True)
@@ -197,25 +197,25 @@ async def process_unban_receipt(
         )
         return
 
-    payment: UnbanPayment | None = None
+    payment: RobokassaPayment | None = None
     if uc.current_order_id is not None:
         payment = await session.scalar(
-            select(UnbanPayment)
+            select(RobokassaPayment)
             .where(
-                UnbanPayment.id == uc.current_order_id,
-                UnbanPayment.user_id == user.id,
-                UnbanPayment.status == "pending",
+                RobokassaPayment.id == uc.current_order_id,
+                RobokassaPayment.user_id == user.id,
+                RobokassaPayment.status == "pending",
             )
             .with_for_update()
         )
     if payment is None:
         payment = await session.scalar(
-            select(UnbanPayment)
+            select(RobokassaPayment)
             .where(
-                UnbanPayment.user_id == user.id,
-                UnbanPayment.status == "pending",
+                RobokassaPayment.user_id == user.id,
+                RobokassaPayment.status == "pending",
             )
-            .order_by(UnbanPayment.id.desc())
+            .order_by(RobokassaPayment.id.desc())
             .limit(1)
             .with_for_update()
         )

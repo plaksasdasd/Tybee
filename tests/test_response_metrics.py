@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.base import Base
 from app.db.models import Staff, SupportThread, SupportThreadMessage, User
 from app.finance import payroll
-from app.support import leaderboard
+from app.support import leaderboard, metrics
 
 
 class ResponseMetricsTestCase(unittest.IsolatedAsyncioTestCase):
@@ -51,7 +51,7 @@ class ResponseMetricsTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(count, 1)
             self.assertEqual(wait, 120.0)
 
-            first, waits = await leaderboard._first_replies(session, [100], lo, hi)
+            first, waits = await metrics.first_replies(session, [100], lo, hi)
             self.assertEqual(first[100], 1)
             self.assertEqual(waits[100], 120.0)
 

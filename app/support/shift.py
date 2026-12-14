@@ -1,11 +1,11 @@
-"""Support shifts: start/end, presence heartbeat and the automatic end.
+"""Support shifts: start/end and the presence heartbeat.
 
-Shifts track presence and hours, but ending a shift never releases assigned
-support threads (dialogs in Tybee live for days or months).
+Shifts are ended manually (or on logout/deactivation); there is no automatic
+end. Ending a shift never releases assigned support threads (dialogs in Tybee
+live for days or months).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select, update
@@ -16,9 +16,7 @@ from app.db.models import Staff, StaffShift, SupportThread
 from app.support.common import now
 
 _settings = get_settings()
-OFFLINE_AFTER = timedelta(minutes=_settings.support_shift_offline_minutes)
 IDLE_AFTER = timedelta(minutes=_settings.support_shift_idle_minutes)
-NO_REPLY_AFTER = timedelta(minutes=_settings.support_shift_no_reply_minutes)
 
 MANUAL = "manual"
 LOGOUT = "logout"
@@ -26,6 +24,7 @@ OFFLINE = "offline"
 IDLE = "idle"
 NO_REPLY = "no_reply"
 DEACTIVATED = "deactivated"
+# Kept only to render the end reason of historical shifts in the panel.
 AUTO_REASONS = (OFFLINE, IDLE, NO_REPLY)
 
 REASON_LABELS = {
@@ -33,7 +32,7 @@ REASON_LABELS = {
     LOGOUT: "выход из панели",
     OFFLINE: "панель закрыта",
     IDLE: f"нет активности {int(IDLE_AFTER.total_seconds() // 60)} мин",
-    NO_REPLY: f"клиент ждал ответа {int(NO_REPLY_AFTER.total_seconds() // 60)} мин",
+    NO_REPLY: "клиент ждал ответа",
     DEACTIVATED: "сотрудник отключён",
 }
 
@@ -101,35 +100,3 @@ async def release_waiting(session: AsyncSession, staff_id: int) -> int:
         .values(assigned_to=None, assigned_at=None)
     )
     return result.rowcount or 0
-
-
-@dataclass
-class AutoEnd:
-    staff: Staff
-    reason: str
-    released: int
-
-
-async def sweep(session: AsyncSession, at: datetime | None = None) -> list[AutoEnd]:
-    """End shifts of employees who are not really there without unassigning their threads."""
-    at = at or now()
-    on_shift = Staff.on_shift.is_(True)
-    found: dict[int, tuple[Staff, str]] = {}
-
-    offline = await session.scalars(
-        select(Staff).where(on_shift, or_(Staff.last_seen_at.is_(None), Staff.last_seen_at < at - OFFLINE_AFTER))
-    )
-    for s in offline:
-        found.setdefault(s.telegram_id, (s, OFFLINE))
-
-    idle = await session.scalars(
-        select(Staff).where(on_shift, or_(Staff.last_active_at.is_(None), Staff.last_active_at < at - IDLE_AFTER))
-    )
-    for s in idle:
-        found.setdefault(s.telegram_id, (s, IDLE))
-
-    ended: list[AutoEnd] = []
-    for staff, reason in found.values():
-        await end_shift(session, staff, reason)
-        ended.append(AutoEnd(staff, reason, 0))
-    return ended

@@ -16,9 +16,7 @@ class Settings(BaseSettings):
 
     unban_fine_rub: int = 50
     profile_orders_limit: int = Field(default=10, ge=1)
-    support_shift_offline_minutes: int = Field(default=3, ge=1)
     support_shift_idle_minutes: int = Field(default=15, ge=1)
-    support_shift_no_reply_minutes: int = Field(default=10, ge=1)
 
     # Multi-cover setup: every cover is a folder under covers_root with its own
     # config.yaml (token, texts, buttons, statuses) and banners/.

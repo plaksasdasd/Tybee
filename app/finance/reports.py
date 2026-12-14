@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import AvitoProfile, Cover, FinanceOperation, Order, PayoutRequest, UnbanPayment, Staff
+from app.db.models import AvitoProfile, Cover, FinanceOperation, Order, PayoutRequest, RobokassaPayment, Staff
 from app.finance.common import day_range
 from app.finance.ledger import RESERVING
 
@@ -62,8 +62,8 @@ async def revenue_report(
     orders_stmt = select(Order.paid_at, Order.paid_amount, Order.cover_id, Order.paid_staff_id, Order.avito_profile_id).where(
         Order.paid_at.is_not(None)
     )
-    fines_stmt = select(UnbanPayment.processed_at, UnbanPayment.amount, UnbanPayment.cover_id).where(
-        UnbanPayment.status == "paid", UnbanPayment.processed_at.is_not(None)
+    fines_stmt = select(RobokassaPayment.processed_at, RobokassaPayment.amount, RobokassaPayment.cover_id).where(
+        RobokassaPayment.status == "paid", RobokassaPayment.processed_at.is_not(None)
     )
     # Refunds count on the day they were made (ТЗ-2, B.3).
     refunds_stmt = select(Order.refunded_at, Order.refund_amount, Order.cover_id, Order.paid_staff_id, Order.avito_profile_id).where(
@@ -71,11 +71,11 @@ async def revenue_report(
     )
     if lo:
         orders_stmt = orders_stmt.where(Order.paid_at >= lo)
-        fines_stmt = fines_stmt.where(UnbanPayment.processed_at >= lo)
+        fines_stmt = fines_stmt.where(RobokassaPayment.processed_at >= lo)
         refunds_stmt = refunds_stmt.where(Order.refunded_at >= lo)
     if hi:
         orders_stmt = orders_stmt.where(Order.paid_at < hi)
-        fines_stmt = fines_stmt.where(UnbanPayment.processed_at < hi)
+        fines_stmt = fines_stmt.where(RobokassaPayment.processed_at < hi)
         refunds_stmt = refunds_stmt.where(Order.refunded_at < hi)
     slugs = dict((await session.execute(select(Cover.id, Cover.slug))).all())
     avito_titles = {

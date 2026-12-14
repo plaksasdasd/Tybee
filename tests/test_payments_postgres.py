@@ -11,7 +11,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.db import base
-from app.db.models import Order, PaymentReference, UnbanPayment, SupportInbox, TybeePayLink, User
+from app.db.models import Order, PaymentReference, RobokassaPayment, SupportInbox, TybeePayLink, User
 from app.services.payments.base import ProviderRuntimeConfig
 from app.services.payments.gateway import prepare_order_payment
 from app.services.payments.providers.tybee_pay import Paylink
@@ -62,7 +62,7 @@ class PaymentsPostgresTestCase(unittest.IsolatedAsyncioTestCase):
             order.external_payment_id = "replacement-invoice"
             self.assertEqual(await resolve_target_by_external_id(session, "enot", "provider-invoice"), ("order", invoice_id))
 
-            session.add(UnbanPayment(
+            session.add(RobokassaPayment(
                 id=invoice_id, user_id=1001, amount=100, provider="enot", external_id="provider-invoice",
             ))
             self.assertEqual(await resolve_target_by_external_id(session, "enot", "provider-invoice"), (None, None))

@@ -124,7 +124,7 @@ async def delete_product(session: AsyncSession, product: Product) -> None:
 
 async def set_product_photo(session: AsyncSession, product: Product, data: bytes) -> str:
     """Store the photo where the bots look for it and drop every cached Telegram file_id:
-    each cover re-uploads it on the next show (ТЗ-2, D.2). Returns the MIME type."""
+    each cover re-uploads it on the next show. Returns the MIME type."""
     if not data:
         raise CatalogError("Пустой файл")
     if len(data) > PHOTO_MAX_BYTES:
